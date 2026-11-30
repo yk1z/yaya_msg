@@ -10,19 +10,16 @@ const RELEASE_PAGE = 'https://github.com/yk1z/yaya_msg/releases';
 const UPDATE_LINKS_URL = 'https://data.gnz.hk/app-update.json';
 const SHA256_DIGEST = /^[a-f0-9]{64}$/;
 const INSTALLER_FILENAME = /^yaya_msg-[A-Za-z0-9._-]+\.(exe|dmg|deb)$/;
-const NJU_BOX_DOWNLOAD_PATH = /^\/seafhttp\/f\/[a-f0-9]{20}\/$/;
 const PLATFORM_EXTENSION = { win32: '.exe', darwin: '.dmg', linux: '.deb' };
 
 function isMirrorHost(hostname = '') {
     return hostname === 'gnz.hk' || hostname.endsWith('.gnz.hk');
 }
 
-function isMirrorDownloadUrl(value, assetName) {
+function isHttpsDownloadUrl(value) {
     if (typeof value !== 'string' || !URL.canParse(value)) return false;
     const url = new URL(value);
-    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) return false;
-    if (isMirrorHost(url.hostname)) return url.pathname.endsWith('/' + assetName);
-    return url.hostname === 'box.nju.edu.cn' && NJU_BOX_DOWNLOAD_PATH.test(url.pathname) && url.search === '?op=download';
+    return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.hash;
 }
 
 function isGitHubDownloadUrl(value, assetName) {
@@ -44,10 +41,10 @@ function githubDownloadUrl(releaseTag, assetName) {
     return RELEASE_PAGE + '/download/' + encodeURIComponent(releaseTag) + '/' + assetName;
 }
 
-function checkDownloadRedirect({ protocol, hostname, port, auth }) {
+function checkDownloadRedirect({ protocol, hostname, port, auth }, hasExpectedDigest) {
     const releaseHosts = ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'];
-    if (protocol !== 'https:' || (port && String(port) !== '443') || auth
-        || (!isMirrorHost(hostname) && !releaseHosts.includes(hostname))) {
+    if (protocol !== 'https:' || !hostname || (port && String(port) !== '443') || auth
+        || (!hasExpectedDigest && !isMirrorHost(hostname) && !releaseHosts.includes(hostname))) {
         throw new Error('安装包跳转地址无效');
     }
 }
@@ -122,15 +119,15 @@ function evaluateManifest(manifest, currentVersion, platform, arch) {
         throw new Error('更新安装包信息无效');
     }
     const fallbackUrl = githubDownloadUrl(tag, asset.name);
-    const downloadUrl = isMirrorDownloadUrl(asset.directUrl, asset.name) ? asset.directUrl : asset.url;
-    const mirror = isMirrorDownloadUrl(downloadUrl, asset.name);
-    if (!mirror && downloadUrl !== fallbackUrl) throw new Error('更新下载地址无效');
+    const downloadUrl = isHttpsDownloadUrl(asset.directUrl) ? asset.directUrl : asset.url;
+    if (!isHttpsDownloadUrl(downloadUrl)) throw new Error('更新下载地址无效');
+    const url = new URL(downloadUrl).href;
     return installerResult(data, tag, {
         name: asset.name,
-        url: mirror ? new URL(downloadUrl).href : downloadUrl,
+        url,
         size: asset.size,
         sha256: asset.sha256.toLowerCase(),
-        fallbackUrl: mirror ? fallbackUrl : ''
+        fallbackUrl: url === fallbackUrl ? '' : fallbackUrl
     });
 }
 
@@ -172,8 +169,10 @@ async function downloadAsset(update, url, folder, request, notify) {
     let response;
     let complete = false;
     try {
+        const hasExpectedDigest = SHA256_DIGEST.test(update.assetDigest || '');
         response = await request(url, {
-            responseType: 'stream', timeout: 30000, maxRedirects: 5, beforeRedirect: checkDownloadRedirect,
+            responseType: 'stream', timeout: 30000, maxRedirects: 5,
+            beforeRedirect: options => checkDownloadRedirect(options, hasExpectedDigest),
             headers: { 'User-Agent': 'YayaMsg', Accept: 'application/octet-stream' }
         });
         const total = update.assetSize;
@@ -228,7 +227,7 @@ function createUpdateDownloader({ getLatest, directory, request = axios.get, onP
                     return { success: false, msg: '新版安装包尚未就绪，请稍后重试' };
                 }
                 const github = isGitHubDownloadUrl(update.downloadUrl, update.assetName);
-                const mirror = SHA256_DIGEST.test(update.assetDigest || '') && isMirrorDownloadUrl(update.downloadUrl, update.assetName);
+                const mirror = !github && SHA256_DIGEST.test(update.assetDigest || '') && isHttpsDownloadUrl(update.downloadUrl);
                 if (!github && !mirror) return { success: false, msg: '新版安装包尚未就绪，请稍后重试' };
 
                 const folder = path.join(directory(), 'yaya-updates');
