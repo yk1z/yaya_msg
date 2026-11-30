@@ -188,7 +188,7 @@
         modelRow.innerHTML = `<span><strong><label for="room-voice-model-picker-trigger">语音识别模型</label></strong><span role="status"></span></span>
             <div class="room-voice-model-actions">
                 <select id="room-voice-model-picker" aria-label="语音识别模型" disabled></select>
-                <button type="button" id="room-voice-model-download" class="btn btn-sm" disabled>下载模型</button>
+                <button type="button" id="room-voice-model-download" class="btn btn-secondary btn-sm" disabled>下载模型</button>
             </div>`;
         const toggle = toggleRow.querySelector('input');
         const modelPicker = modelRow.querySelector('select');

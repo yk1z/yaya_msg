@@ -2,10 +2,10 @@
   StrCpy $hasPerMachineInstallation "0"
   StrCpy $hasPerUserInstallation "1"
   !insertmacro setInstallModePerUser
-  StrCpy $INSTDIR "C:\${APP_FILENAME}"
   !insertmacro GetDParameter $R0
-  ${If} $R0 != ""
-    StrCpy $INSTDIR $R0
+  ${If} $R0 == ""
+  ${AndIf} $perUserInstallationFolder == ""
+    StrCpy $INSTDIR "C:\${APP_FILENAME}"
   ${EndIf}
 !macroend
 
