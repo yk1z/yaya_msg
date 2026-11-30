@@ -11,6 +11,9 @@ const cliPath = require.resolve('electron-builder/out/cli/cli.js');
 const projectRoot = path.resolve(__dirname, '..');
 const userArgs = process.argv.slice(2);
 const artifactArg = '-c.artifactName=yaya_msg-' + versionLabel + '-${os}.${ext}';
+const targetArch = userArgs.includes('--x64') ? 'x64' : userArgs.includes('--arm64') ? 'arm64' : process.arch;
+const macArch = targetArch === 'x64' ? 'amd64' : targetArch;
+const macArtifactArg = `-c.mac.artifactName=yaya_msg-${versionLabel}-mac-${macArch}.dmg`;
 const DEFAULT_ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
 const DEFAULT_ELECTRON_BUILDER_BINARIES_MIRROR = 'https://github.com/electron-userland/electron-builder-binaries/releases/download/';
 
@@ -26,7 +29,7 @@ console.log(`[run-builder] ELECTRON_BUILDER_BINARIES_MIRROR=${builderEnv.ELECTRO
 
 const result = spawnSync(
     process.execPath,
-    [cliPath, artifactArg, ...userArgs],
+    [cliPath, artifactArg, macArtifactArg, ...userArgs],
     {
         cwd: projectRoot,
         stdio: 'inherit',

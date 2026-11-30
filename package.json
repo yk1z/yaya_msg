@@ -102,12 +102,7 @@
     },
     "mac": {
       "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
-        }
+        "dmg"
       ],
       "icon": "icon.icns",
       "category": "public.app-category.utilities"
@@ -119,6 +114,18 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "rpm",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "executableName": "yaya_msg",
@@ -126,6 +133,24 @@
       "icon": "icon.png",
       "category": "Utility",
       "maintainer": "yk1z <yk1z@users.noreply.github.com>"
+    },
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
+    "rpm": {
+      "depends": [
+        "xdg-utils",
+        "libgtk-3.so.0()(64bit)",
+        "libnotify.so.4()(64bit)",
+        "libnss3.so()(64bit)",
+        "libXss.so.1()(64bit)",
+        "libXtst.so.6()(64bit)",
+        "libatspi.so.0()(64bit)",
+        "libuuid.so.1()(64bit)",
+        "libsecret-1.so.0()(64bit)",
+        "libasound.so.2()(64bit)",
+        "libgbm.so.1()(64bit)"
+      ]
     },
     "nsis": {
       "include": "build/installer.nsh",

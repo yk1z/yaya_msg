@@ -48,7 +48,8 @@ def check_windows(dist, package):
 
 
 def check_macos(dist, arch):
-    installer = only(dist.glob("*-mac.dmg"), "macOS installer")
+    artifact_arch = {"x64": "amd64", "arm64": "arm64"}[arch]
+    installer = only(dist.glob(f"yaya_msg-v*-mac-{artifact_arch}.dmg"), "macOS installer")
     with tempfile.TemporaryDirectory(prefix="yaya-dmg-") as temporary:
         mount = Path(temporary) / "mounted"
         mount.mkdir()
@@ -67,7 +68,8 @@ def check_macos(dist, arch):
             ffmpeg = app / "Contents/Resources/ffmpeg"
             executable(ffmpeg)
             executable_file = app / "Contents/MacOS" / info["CFBundleExecutable"]
-            for binary in (ffmpeg, executable_file):
+            rtc = app / "Contents/Resources/app.asar.unpacked/node_modules/zego-express-engine-electron/mac"
+            for binary in (ffmpeg, executable_file, rtc / "ZegoExpressNodeNative.node", rtc / "libZegoExpressEngine.dylib"):
                 subprocess.run([
                     "lipo", str(binary), "-verify_arch", "x86_64" if arch == "x64" else "arm64"
                 ], check=True)
@@ -77,7 +79,39 @@ def check_macos(dist, arch):
             subprocess.run(["hdiutil", "detach", str(mount)], check=True)
 
 
-def check_linux(dist, arch, package):
+def check_elf(path, arch):
+    executable(path)
+    with path.open("rb") as handle:
+        header = handle.read(20)
+    require(len(header) == 20 and header[:4] == b"\x7fELF", f"Not an ELF binary: {path}")
+    byteorder = "little" if header[5] == 1 else "big"
+    machine = int.from_bytes(header[18:20], byteorder)
+    require(machine == {"x64": 62, "arm64": 183}[arch], f"Incorrect binary architecture: {path}")
+
+
+def check_linux_desktop(desktop, package):
+    entry = configparser.ConfigParser(interpolation=None)
+    require(entry.read(desktop, encoding="utf-8"), f"Missing Linux desktop entry: {desktop}")
+    entry = entry["Desktop Entry"]
+    require("x-scheme-handler/yayamsg" in entry.get("MimeType", "").split(";"), "Missing Linux yayamsg handler")
+    require(entry.get("StartupWMClass") == package["desktopName"].removesuffix(".desktop"), "Desktop identity mismatch")
+    command = shlex.split(entry["Exec"])
+    require("%U" in command, "Desktop launcher does not forward deep links")
+    return command[0], entry["Icon"]
+
+
+def check_linux_installed_layout(root, arch, package):
+    desktop = root / "usr/share/applications" / package["desktopName"]
+    launcher, icon_name = check_linux_desktop(desktop, package)
+    binary = root / launcher.lstrip("/")
+    resources = binary.parent / "resources"
+    check_elf(binary, arch)
+    check_elf(resources / "ffmpeg", arch)
+    require(any(root.glob(f"usr/share/icons/hicolor/*/apps/{icon_name}.png")), "Missing installed Linux icon")
+    return binary, resources
+
+
+def check_linux_deb(dist, arch, package):
     installer = only(dist.glob("*.deb"), "Linux DEB installer")
     actual_arch = subprocess.check_output([
         "dpkg-deb", "--field", str(installer), "Architecture"
@@ -86,27 +120,37 @@ def check_linux(dist, arch, package):
     with tempfile.TemporaryDirectory(prefix="yaya-deb-") as temporary:
         root = Path(temporary)
         subprocess.run(["dpkg-deb", "--extract", str(installer), str(root)], check=True)
-        ffmpeg = only(root.glob("opt/*/resources/ffmpeg"), "bundled FFmpeg")
-        executable(ffmpeg)
-        with ffmpeg.open("rb") as handle:
-            header = handle.read(20)
-        require(header[:4] == b"\x7fELF", "Bundled FFmpeg is not an ELF binary")
-        byteorder = "little" if header[5] == 1 else "big"
-        machine = int.from_bytes(header[18:20], byteorder)
-        require(machine == {"x64": 62, "arm64": 183}[arch], "Incorrect FFmpeg architecture")
-        desktop = root / "usr/share/applications" / package["desktopName"]
-        entry = configparser.ConfigParser(interpolation=None)
-        require(entry.read(desktop, encoding="utf-8"), "Missing DEB desktop entry")
-        entry = entry["Desktop Entry"]
-        require("x-scheme-handler/yayamsg" in entry.get("MimeType", "").split(";"), "Missing Linux yayamsg handler")
-        require(entry.get("StartupWMClass") == package["desktopName"].removesuffix(".desktop"), "Desktop identity mismatch")
-        command = shlex.split(entry["Exec"])
-        require("%U" in command, "Desktop launcher does not forward deep links")
-        executable(root / command[0].lstrip("/"))
-        check_worker(root / command[0].lstrip("/"), ffmpeg.parent)
-        icon_name = entry["Icon"]
-        require(any(root.glob(f"usr/share/icons/hicolor/*/apps/{icon_name}.png")), "Missing installed Linux icon")
+        check_worker(*check_linux_installed_layout(root, arch, package))
         print(f"Verified DEB, FFmpeg, desktop launcher, icon and yayamsg protocol: {installer.name}")
+
+
+def check_linux_rpm(dist, arch, package):
+    installer = only(dist.glob("*.rpm"), "Linux RPM installer")
+    actual_arch = subprocess.check_output(["rpm", "-qp", "--qf", "%{ARCH}", str(installer)], text=True).strip()
+    require(actual_arch == {"x64": "x86_64", "arm64": "aarch64"}[arch], "Incorrect RPM architecture")
+    with tempfile.TemporaryDirectory(prefix="yaya-rpm-") as temporary:
+        with subprocess.Popen(["rpm2cpio", str(installer.resolve())], stdout=subprocess.PIPE) as archive:
+            try:
+                subprocess.run(["cpio", "--extract", "--make-directories", "--quiet", "--no-absolute-filenames"],
+                               stdin=archive.stdout, cwd=temporary, check=True)
+            finally:
+                archive.stdout.close()
+            require(archive.wait() == 0, "Could not extract RPM archive")
+        check_linux_installed_layout(Path(temporary), arch, package)
+    print(f"Verified RPM architecture, FFmpeg and desktop integration: {installer.name}")
+
+
+def check_linux_appimage(dist, arch, package):
+    installer = only(dist.glob("*.AppImage"), "Linux AppImage")
+    check_elf(installer, arch)
+    with tempfile.TemporaryDirectory(prefix="yaya-appimage-") as temporary:
+        subprocess.run([str(installer.resolve()), "--appimage-extract"], cwd=temporary, check=True, stdout=subprocess.DEVNULL)
+        root = Path(temporary) / "squashfs-root"
+        check_linux_desktop(only(root.glob("*.desktop"), "AppImage desktop entry"), package)
+        executable(root / "AppRun")
+        check_elf(root / package["build"]["linux"]["executableName"], arch)
+        check_elf(root / "resources/ffmpeg", arch)
+    print(f"Verified AppImage architecture, FFmpeg and desktop entry: {installer.name}")
 
 
 def main():
@@ -122,7 +166,9 @@ def main():
     elif args.platform == "macos":
         check_macos(args.dist, args.arch)
     else:
-        check_linux(args.dist, args.arch, package)
+        check_linux_deb(args.dist, args.arch, package)
+        check_linux_rpm(args.dist, args.arch, package)
+        check_linux_appimage(args.dist, args.arch, package)
 
 
 if __name__ == "__main__":

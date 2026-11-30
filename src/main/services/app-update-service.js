@@ -85,12 +85,19 @@ function installerResult(data, releaseTag, asset) {
     };
 }
 
-function evaluateRelease(release, currentVersion, platform = process.platform) {
+function isPlatformInstaller(name, platform, arch) {
+    const extension = PLATFORM_EXTENSION[platform];
+    if (!extension || typeof name !== 'string' || !INSTALLER_FILENAME.test(name) || !name.endsWith(extension)) return false;
+    if (platform !== 'darwin') return true;
+    const isIntel = name.endsWith('-mac-amd64.dmg');
+    return arch === 'x64' ? isIntel : !isIntel;
+}
+
+function evaluateRelease(release, currentVersion, platform = process.platform, arch = platform === process.platform ? process.arch : undefined) {
     if (!release || release.draft !== false || release.prerelease !== false) throw new Error('未获取到正式发布版本');
     const data = evaluateVersion(release.tag_name, currentVersion);
-    const extension = PLATFORM_EXTENSION[platform];
-    const asset = extension && Array.isArray(release.assets) && release.assets.find(item =>
-        typeof item?.name === 'string' && INSTALLER_FILENAME.test(item.name) && item.name.endsWith(extension)
+    const asset = Array.isArray(release.assets) && release.assets.find(item =>
+        isPlatformInstaller(item?.name, platform, arch)
         && item.browser_download_url === githubDownloadUrl(release.tag_name, item.name));
     return installerResult(data, release.tag_name, asset && {
         name: asset.name,
@@ -100,15 +107,15 @@ function evaluateRelease(release, currentVersion, platform = process.platform) {
     });
 }
 
-function evaluateManifest(manifest, currentVersion, platform) {
+function evaluateManifest(manifest, currentVersion, platform, arch) {
     const data = evaluateVersion(manifest?.version, currentVersion);
     const tag = manifest.releaseTag ?? 'v' + data.latestVersion;
     if (typeof tag !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(tag)) throw new Error('发布标签无效');
     const result = installerResult(data, tag);
     if (!result.updateAvailable || !PLATFORM_EXTENSION[platform]) return result;
-    const asset = manifest.downloads?.[platform];
-    if (!asset || typeof asset.name !== 'string' || !INSTALLER_FILENAME.test(asset.name)
-        || !asset.name.endsWith(PLATFORM_EXTENSION[platform]) || !Number.isSafeInteger(asset.size) || asset.size <= 0
+    const downloads = manifest.downloads?.[platform];
+    const asset = downloads?.[arch] ?? downloads;
+    if (!isPlatformInstaller(asset?.name, platform, arch) || !Number.isSafeInteger(asset.size) || asset.size <= 0
         || typeof asset.sha256 !== 'string' || !SHA256_DIGEST.test(asset.sha256.toLowerCase())) {
         throw new Error('更新安装包信息无效');
     }
@@ -124,7 +131,11 @@ function evaluateManifest(manifest, currentVersion, platform) {
     });
 }
 
-async function checkForUpdates(currentVersion, { request = axios.get, platform = process.platform } = {}) {
+async function checkForUpdates(currentVersion, { request = axios.get, platform = process.platform,
+    arch = platform === process.platform ? process.arch : undefined } = {}) {
+    const manualLinux = platform === 'linux' && (process.env.APPIMAGE
+        || (process.platform === 'linux' && !fs.existsSync('/etc/debian_version')));
+    const installerPlatform = manualLinux ? '' : platform;
     try {
         const { data } = await request(UPDATE_LINKS_URL, {
             timeout: 4000,
@@ -132,7 +143,7 @@ async function checkForUpdates(currentVersion, { request = axios.get, platform =
             maxRedirects: 0,
             headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' }
         });
-        return evaluateManifest(data, currentVersion, platform);
+        return evaluateManifest(data, currentVersion, installerPlatform, arch);
     } catch {
     }
     try {
@@ -142,7 +153,7 @@ async function checkForUpdates(currentVersion, { request = axios.get, platform =
             maxRedirects: 0,
             headers: { Accept: 'application/vnd.github+json', 'User-Agent': `YayaMsg/${currentVersion}`, 'Cache-Control': 'no-cache' }
         });
-        return evaluateRelease(response.data, currentVersion, platform);
+        return evaluateRelease(response.data, currentVersion, installerPlatform, arch);
     } catch (error) {
         if (error.response?.status === 404) {
             return { success: true, currentVersion, latestVersion: '', updateAvailable: false, releaseUrl: RELEASE_PAGE, downloadUrl: '' };

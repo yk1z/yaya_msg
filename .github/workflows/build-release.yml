@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       replace_release_tag:
-        description: Existing release tag whose installers should be replaced (preserves download names)
+        description: Existing release tag whose installers should be replaced
         required: false
         type: string
       replace_mac_release_tag:
@@ -15,7 +15,7 @@ on:
         required: false
         type: string
       replace_linux_release_tag:
-        description: Existing release tag to upload the Linux DEB installer to
+        description: Existing release tag to upload the Linux installers to
         required: false
         type: string
 
@@ -38,22 +38,32 @@ jobs:
             build_command: npm run dist -- --win nsis --x64 --publish never
             artifact_path: |
               dist/*.exe
-          - os: macos-latest
+          - os: macos-15
             label: macOS
             arch: arm64
             verify_platform: macos
-            artifact_name: yaya-msg-macos
+            artifact_name: yaya-msg-macos-arm64
             build_command: npm run dist -- --mac dmg --arm64 --publish never
             artifact_path: |
               dist/*.dmg
-          - os: ubuntu-latest
+          - os: macos-15-intel
+            label: macOS Intel
+            arch: x64
+            verify_platform: macos
+            artifact_name: yaya-msg-macos-x64
+            build_command: npm run dist -- --mac dmg --x64 --publish never
+            artifact_path: |
+              dist/*.dmg
+          - os: ubuntu-24.04
             label: Linux
             arch: x64
             verify_platform: linux
             artifact_name: yaya-msg-linux
-            build_command: npm run dist -- --linux deb --x64 --publish never
+            build_command: npm run dist -- --linux deb rpm AppImage --x64 --publish never
             artifact_path: |
               dist/*.deb
+              dist/*.rpm
+              dist/*.AppImage
 
     steps:
       - name: Checkout repository
@@ -73,6 +83,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Linux packaging tools
+        if: matrix.verify_platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm cpio
+
+      - name: Verify native builder architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          node -e "if (process.arch !== process.env.EXPECTED_ARCH) throw new Error('Wrong builder architecture: ' + process.arch)"
+
       - name: Build application
         env:
           ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
@@ -82,20 +104,22 @@ jobs:
         run: python .github/scripts/verify-installers.py ${{ matrix.verify_platform }} --arch ${{ matrix.arch }}
 
       - name: Replace macOS asset in existing release
-        if: matrix.label == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.replace_mac_release_tag != ''
+        if: matrix.verify_platform == 'macos' && github.event_name == 'workflow_dispatch' && inputs.replace_mac_release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.replace_mac_release_tag }}
         run: |
           shasum -a 256 dist/*.dmg
-          gh release upload "${{ inputs.replace_mac_release_tag }}" dist/*.dmg --clobber
+          gh release upload --clobber -- "$RELEASE_TAG" dist/*.dmg
 
       - name: Replace Linux asset in existing release
         if: matrix.label == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.replace_linux_release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.replace_linux_release_tag }}
         run: |
-          sha256sum dist/*.deb
-          gh release upload "${{ inputs.replace_linux_release_tag }}" dist/*.deb --clobber
+          sha256sum dist/*.deb dist/*.rpm dist/*.AppImage
+          gh release upload --clobber -- "$RELEASE_TAG" dist/*.deb dist/*.rpm dist/*.AppImage
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -115,7 +139,7 @@ jobs:
         with:
           path: release-assets
 
-      - name: Preserve existing installer download names
+      - name: Match installer versions to the existing release tag
         if: github.event_name == 'workflow_dispatch' && inputs.replace_release_tag != ''
         env:
           RELEASE_TAG: ${{ inputs.replace_release_tag }}
@@ -128,51 +152,28 @@ jobs:
           files = list(pathlib.Path('release-assets').rglob('*'))
           installers = []
           for path in files:
-              match = re.fullmatch(r'yaya_msg-v\d+\.\d+(?:\.\d+)?-(win\.exe|mac\.dmg|linux\.deb)', path.name)
+              match = re.fullmatch(r'yaya_msg-v\d+\.\d+(?:\.\d+)?-(win\.exe|mac-(?:amd64|arm64)\.dmg|linux\.(?:deb|rpm|AppImage))', path.name)
               if match and path.is_file():
                   installers.append((path, match[1]))
-          if sorted(suffix for _, suffix in installers) != ['linux.deb', 'mac.dmg', 'win.exe']:
-              raise SystemExit('Expected exactly one installer per platform')
+          expected = ['win.exe', 'mac-amd64.dmg', 'mac-arm64.dmg', 'linux.deb', 'linux.rpm', 'linux.AppImage']
+          if sorted(suffix for _, suffix in installers) != sorted(expected):
+              raise SystemExit('Expected all six platform installers')
           for path, suffix in installers:
               path.rename(path.with_name(f'yaya_msg-{tag}-{suffix}'))
           PY
-
-      - name: Remove old release assets
-        uses: actions/github-script@v7
-        env:
-          RELEASE_TAG: ${{ inputs.replace_release_tag || github.ref_name }}
-        with:
-          script: |
-            const tag = process.env.RELEASE_TAG;
-            const installerNames = new Set(['win.exe', 'mac.dmg', 'linux.deb'].map(suffix => `yaya_msg-${tag}-${suffix}`));
-            try {
-              const release = await github.rest.repos.getReleaseByTag({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                tag
-              });
-              for (const asset of release.data.assets) {
-                if (!installerNames.has(asset.name)) continue;
-                await github.rest.repos.deleteReleaseAsset({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  asset_id: asset.id
-                });
-              }
-            } catch (error) {
-              if (error.status !== 404) {
-                throw error;
-              }
-            }
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.replace_release_tag || github.ref_name }}
           name: ${{ inputs.replace_release_tag || github.ref_name }}
+          fail_on_unmatched_files: true
+          overwrite_files: true
           files: |
             release-assets/**/*.exe
             release-assets/**/*.dmg
             release-assets/**/*.deb
+            release-assets/**/*.rpm
+            release-assets/**/*.AppImage
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
