@@ -10,6 +10,7 @@ const RELEASE_PAGE = 'https://github.com/yk1z/yaya_msg/releases';
 const UPDATE_LINKS_URL = 'https://data.gnz.hk/app-update.json';
 const SHA256_DIGEST = /^[a-f0-9]{64}$/;
 const INSTALLER_FILENAME = /^yaya_msg-[A-Za-z0-9._-]+\.(exe|dmg|deb)$/;
+const NJU_BOX_DOWNLOAD_PATH = /^\/seafhttp\/f\/[a-f0-9]{20}\/$/;
 const PLATFORM_EXTENSION = { win32: '.exe', darwin: '.dmg', linux: '.deb' };
 
 function isMirrorHost(hostname = '') {
@@ -19,8 +20,9 @@ function isMirrorHost(hostname = '') {
 function isMirrorDownloadUrl(value, assetName) {
     if (typeof value !== 'string' || !URL.canParse(value)) return false;
     const url = new URL(value);
-    return url.protocol === 'https:' && isMirrorHost(url.hostname) && !url.port
-        && !url.username && !url.password && !url.hash && url.pathname.endsWith('/' + assetName);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) return false;
+    if (isMirrorHost(url.hostname)) return url.pathname.endsWith('/' + assetName);
+    return url.hostname === 'box.nju.edu.cn' && NJU_BOX_DOWNLOAD_PATH.test(url.pathname) && url.search === '?op=download';
 }
 
 function isGitHubDownloadUrl(value, assetName) {
@@ -120,11 +122,12 @@ function evaluateManifest(manifest, currentVersion, platform, arch) {
         throw new Error('更新安装包信息无效');
     }
     const fallbackUrl = githubDownloadUrl(tag, asset.name);
-    const mirror = isMirrorDownloadUrl(asset.url, asset.name);
-    if (!mirror && asset.url !== fallbackUrl) throw new Error('更新下载地址无效');
+    const downloadUrl = isMirrorDownloadUrl(asset.directUrl, asset.name) ? asset.directUrl : asset.url;
+    const mirror = isMirrorDownloadUrl(downloadUrl, asset.name);
+    if (!mirror && downloadUrl !== fallbackUrl) throw new Error('更新下载地址无效');
     return installerResult(data, tag, {
         name: asset.name,
-        url: mirror ? new URL(asset.url).href : asset.url,
+        url: mirror ? new URL(downloadUrl).href : downloadUrl,
         size: asset.size,
         sha256: asset.sha256.toLowerCase(),
         fallbackUrl: mirror ? fallbackUrl : ''
