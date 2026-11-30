@@ -303,7 +303,9 @@
                 if (previous === 'room-radio' && next !== previous && typeof stopRoomRadio === 'function') stopRoomRadio(true);
             },
             afterHide(next, desktopNavigation) {
-                if (typeof destroyPlayers === 'function' && (!desktopNavigation || art || nimInstance)) destroyPlayers();
+                if (typeof destroyPlayers === 'function' && (!desktopNavigation || art || nimInstance || currentPlayingItem)) {
+                    destroyPlayers();
+                }
                 playbackLifecycle.stopPlaybackOnViewChange(next);
             },
             beforeEnter() {
@@ -941,11 +943,7 @@
             translate: value => window.YayaRendererUtils.t(value)
         });
 
-        ({
-            disconnectLiveDanmu,
-            ensureNimChatroomSdkLoaded,
-            initArtLiveDanmu
-        } = window.YayaRendererFeatures.createNimChatroomFeature({
+        const nimChatroom = window.YayaRendererFeatures.createNimChatroomFeature({
             ipcRenderer,
             getNimAuth: async () => {
                 const token = getCurrentAppToken();
@@ -956,7 +954,9 @@
             getNimInstance: () => nimInstance,
             setNimInstance: value => { nimInstance = value; },
             showToast: (...args) => showToast(...args)
-        }));
+        });
+        ({ disconnectLiveDanmu, ensureNimChatroomSdkLoaded, initArtLiveDanmu } = nimChatroom);
+        if (window.desktop?.isLiveWindow) window.prepareDetachedLiveDanmakuComposer = () => nimChatroom.ensureDanmakuComposer();
         ({
             closeDanmuAnalysis,
             filterDanmuByUser,

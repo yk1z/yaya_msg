@@ -493,7 +493,9 @@
                 const src = slot.getAttribute('data-audio-src');
                 const duration = Number(slot.getAttribute('data-audio-duration') || 0);
                 if (!src) return;
-                slot.replaceChildren(createCustomAudioPlayer(src, duration));
+                const player = createCustomAudioPlayer(src, duration);
+                slot.replaceChildren(player);
+                window.YayaRendererFeatures.voiceTranscription?.attachTo(player);
             });
 
             wrapper.querySelectorAll('.private-message-video-slot').forEach(slot => {

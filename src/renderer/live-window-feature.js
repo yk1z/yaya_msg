@@ -62,7 +62,8 @@
         try {
             const context = await ipc.invoke('get-room-window-context');
             if (context?.kind !== 'live') throw new Error('直播信息已失效，请关闭窗口后重试');
-            const modeLabel = context.mode.endsWith('vod') ? '回放' : '直播';
+            const isReplay = context.mode.endsWith('vod');
+            const modeLabel = isReplay ? '回放' : '直播';
             window.setDetachedLiveWindowTitle = memberName => {
                 const name = String(memberName || '').trim();
                 const title = name ? `牙牙消息 · ${modeLabel} · ${name}` : `牙牙消息 · ${modeLabel}`;
@@ -70,6 +71,7 @@
                 document.title = title;
             };
             window.setDetachedLiveWindowTitle(context.ownerName);
+            if (!isReplay) window.prepareDetachedLiveDanmakuComposer?.();
             window.switchView('media', context.mode);
             let resizeFrame = 0;
             window.addEventListener('resize', () => {

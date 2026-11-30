@@ -40,9 +40,10 @@
         function createCustomAudioPlayer(url, knownDuration = 0) {
             const wrapper = document.createElement('div');
             wrapper.className = 'audio-wrapper';
-            wrapper.innerHTML = `<div class="audio-control-icon is-play"><span class="audio-icon-play"></span><span class="audio-icon-pause"><span></span><span></span></span></div><div class="audio-wave-box"><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div></div><span class="audio-duration">语音</span><audio style="display:none" preload="metadata" src="${url}"></audio>`;
+            wrapper.innerHTML = '<div class="audio-control-icon is-play"><span class="audio-icon-play"></span><span class="audio-icon-pause"><span></span><span></span></span></div><div class="audio-wave-box"><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div></div><span class="audio-duration">语音</span><audio style="display:none" preload="metadata"></audio>';
 
             const audio = wrapper.querySelector('audio');
+            audio.src = url;
             const icon = wrapper.querySelector('.audio-control-icon');
             const timeDisplay = wrapper.querySelector('.audio-duration');
 

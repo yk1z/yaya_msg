@@ -789,7 +789,8 @@
                 }
                 await startPlayer(streamUrl, title, isLiveContent, null, [], {
                     clearAuxPanels: true,
-                    ...(isLiveContent ? {} : { liveId })
+                    ...(isLiveContent ? {} : { liveId }),
+                    isCurrent
                 });
             } catch (error) {
                 if (!isCurrent()) return;

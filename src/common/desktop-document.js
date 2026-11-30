@@ -35,6 +35,7 @@ function renderDesktopDocument(sharedDocument, home, navigation, version = requi
         .replace('<html ', '<html class="desktop-workspace-pending" data-desktop-shell="true" ')
         .replace('<body class="topbar-page-title-enabled">', '<body class="topbar-page-title-enabled desktop-workspace">')
         .replace('<aside class="sidebar app-sidebar-disabled home-hidden">', '<aside class="sidebar desktop-message-sidebar">')
+        .replace(/(data-group-filter="([A-Z]{3})" onclick="setOfficialSiteMusicGroupFilter\('\2'\)">)\2(?:48)(?=<\/button>)/g, '$1$2')
         .replace(allFilter, '')
         .replace('<div class="filter-group" id="filterGroup">', '<div class="filter-group" id="filterGroup">\n                    ' + allFilter + '\n                    ' + favoritesFilter)
         .replace(liveFilter, liveFilter + '\n                    <div class="filter-chip" onclick="setFilter(\'gift\')" id="filter-gift">礼物</div>')

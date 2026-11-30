@@ -465,16 +465,17 @@
                             const audioRow = document.createElement('div');
                             audioRow.style.cssText = 'display: flex; align-items: center; gap: 12px; flex-wrap: wrap;';
 
+                            let player;
                             if (typeof createCustomAudioPlayer === 'function') {
-                                audioRow.appendChild(createCustomAudioPlayer(url));
+                                player = createCustomAudioPlayer(url);
                             } else {
-                                const audioEl = document.createElement('audio');
-                                audioEl.src = url;
-                                audioEl.controls = true;
-                                audioEl.style.maxWidth = '100%';
-                                audioEl.style.marginTop = '8px';
-                                audioRow.appendChild(audioEl);
+                                player = document.createElement('audio');
+                                player.src = url;
+                                player.controls = true;
+                                player.style.maxWidth = '100%';
+                                player.style.marginTop = '8px';
                             }
+                            audioRow.appendChild(player);
 
                             const downloadBtn = document.createElement('button');
                             downloadBtn.className = 'btn btn-secondary flip-media-download';
@@ -505,6 +506,7 @@
 
                             audioRow.appendChild(downloadBtn);
                             answerDiv.appendChild(audioRow);
+                            window.YayaRendererFeatures.voiceTranscription?.attachTo(player, audioRow);
                         } else if (item.answerType === 3) {
                             const videoRow = document.createElement('div');
                             videoRow.style.cssText = 'display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap;';

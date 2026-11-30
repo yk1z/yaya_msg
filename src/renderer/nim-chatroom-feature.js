@@ -14,6 +14,7 @@
         const CHATROOM_ADDRESSES = ['chatweblink01.netease.im:443'];
         const CHATROOM_APP_KEY = '632feff1f4c838541ab75195d1ceb3fa';
         const LIVE_DANMU_ENABLED = true;
+        const DETACHED_DANMU_LIMIT = 50;
         const BARRAGE_TYPES = new Set([
             'BARRAGE_NORMAL',
             'BARRAGE_MEMBER',
@@ -39,6 +40,7 @@
         let chatDiagnosticSaveTimer = null;
         let pendingChatDiagnostics = [];
         let liveDanmuList = null;
+        let detachedDanmu = null;
         const giftEffectTimers = new Set();
         const giftAnimationPlayer = window.desktop?.platform && window.desktop.platform !== 'web'
             ? window.YayaRendererFeatures.createDesktopLiveGiftAnimation?.({ ipcRenderer, reportError: reportIgnoredError })
@@ -522,7 +524,6 @@
         }
 
         function appendLiveDanmuListItem(item) {
-            if (window.desktop?.isLiveWindow) return;
             if (!item?.text) return;
             const list = document.getElementById('live-danmu-list-body');
             if (!list) return;
@@ -533,15 +534,107 @@
             liveDanmuList.append(item);
         }
 
-        function createLiveDanmuListRow(item) {
-            const row = document.createElement('div');
-            row.className = 'live-danmu-list-row';
-            row.dataset.kind = item.kind || 'barrage';
+        function appendDetachedLiveDanmu(item, player) {
+            const parent = player?.template?.$player || document.getElementById('live-player-container');
+            if (!parent) return;
+            if (detachedDanmu?.overlay.parentElement !== parent) {
+                clearDetachedLiveDanmu();
+                detachedDanmu = createDetachedLiveDanmu(parent);
+            }
+            const danmu = detachedDanmu;
+            danmu.pendingCount += 1;
+            danmu.pendingItems.push(item);
+            if (danmu.pendingItems.length > DETACHED_DANMU_LIMIT) danmu.pendingItems.shift();
+            danmu.frame ??= requestAnimationFrame(() => flushDetachedLiveDanmu(danmu, player));
+        }
+
+        function createDetachedLiveDanmu(parent) {
+            const overlay = document.createElement('div');
+            overlay.className = 'detached-live-danmu';
+            const list = document.createElement('div');
+            list.className = 'detached-live-danmu-list';
+            list.tabIndex = 0;
+            list.setAttribute('role', 'region');
+            list.setAttribute('aria-label', '实时弹幕');
+            const notice = document.createElement('button');
+            notice.type = 'button';
+            notice.className = 'detached-live-danmu-notice';
+            notice.title = '回到最新弹幕';
+            notice.hidden = true;
+            const danmu = { overlay, list, notice, frame: null, pendingItems: [], pendingCount: 0, unreadCount: 0 };
+            list.addEventListener('scroll', () => {
+                if (danmu.unreadCount && isDetachedDanmuAtBottom(list)) setDetachedDanmuUnread(danmu, 0);
+            }, { passive: true });
+            overlay.addEventListener('wheel', event => event.stopPropagation(), { passive: true });
+            overlay.addEventListener('keydown', event => {
+                if (event.key === 'ArrowUp' || event.key === 'ArrowDown') event.stopPropagation();
+            });
+            notice.addEventListener('click', event => {
+                event.stopPropagation();
+                list.scrollTop = list.scrollHeight;
+                if (document.activeElement === notice) list.focus({ preventScroll: true });
+                setDetachedDanmuUnread(danmu, 0);
+            });
+            overlay.append(list, notice);
+            parent.appendChild(overlay);
+            return danmu;
+        }
+
+        function isDetachedDanmuAtBottom(list) {
+            return list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
+        }
+
+        function setDetachedDanmuUnread(danmu, count) {
+            if (danmu.unreadCount === count) return;
+            danmu.unreadCount = count;
+            danmu.notice.textContent = count ? `${count} 条新消息` : '';
+            danmu.notice.hidden = count === 0;
+        }
+
+        function flushDetachedLiveDanmu(danmu, player) {
+            danmu.frame = null;
+            const { list, pendingItems, pendingCount } = danmu;
+            const scrollTop = list.scrollTop;
+            const followsLatest = isDetachedDanmuAtBottom(list);
+            const removeCount = Math.max(0, list.childElementCount + pendingItems.length - DETACHED_DANMU_LIMIT);
+            let removedHeight = 0;
+            if (!followsLatest && removeCount) {
+                const firstKept = list.children[removeCount];
+                removedHeight = firstKept ? firstKept.offsetTop - list.firstElementChild.offsetTop : scrollTop;
+            }
+            for (let index = 0; index < removeCount; index += 1) list.firstElementChild.remove();
+            const rows = document.createDocumentFragment();
+            for (const item of pendingItems) {
+                const row = document.createElement('div');
+                row.className = 'detached-live-danmu-row';
+                const sender = createLiveDanmuSender(item, 'detached-live-danmu-sender', '口袋用户', player);
+                const text = document.createElement('span');
+                text.className = 'detached-live-danmu-text';
+                text.textContent = formatLiveDanmuDisplayText(item);
+                row.append(sender, text);
+                rows.appendChild(row);
+            }
+            pendingItems.length = 0;
+            danmu.pendingCount = 0;
+            list.appendChild(rows);
+            if (followsLatest) list.scrollTop = list.scrollHeight;
+            else if (removedHeight) list.scrollTop = Math.max(0, scrollTop - removedHeight);
+            setDetachedDanmuUnread(danmu, followsLatest ? 0 : danmu.unreadCount + pendingCount);
+        }
+
+        function clearDetachedLiveDanmu() {
+            if (!detachedDanmu) return;
+            if (detachedDanmu.frame !== null) cancelAnimationFrame(detachedDanmu.frame);
+            detachedDanmu.overlay.remove();
+            detachedDanmu = null;
+        }
+
+        function createLiveDanmuSender(item, className, fallback, player = null) {
             const userId = String(item.userId || '').trim();
             const canOpenProfile = Boolean(userId) && item.kind !== 'system';
             const nick = document.createElement(canOpenProfile ? 'button' : 'span');
-            nick.className = 'live-danmu-list-nick';
-            nick.textContent = item.nick || (item.kind === 'system' ? '系统' : '礼物');
+            nick.className = className;
+            nick.textContent = item.nick || (item.kind === 'system' ? '系统' : fallback);
             if (canOpenProfile) {
                 nick.type = 'button';
                 nick.title = window.YayaRendererUtils?.t('查看用户主页') || '查看用户主页';
@@ -551,10 +644,19 @@
                         showToast?.('用户主页模块还没有准备好');
                         return;
                     }
+                    if (player?.fullscreen) player.fullscreen = false;
+                    if (player?.fullscreenWeb) player.fullscreenWeb = false;
                     window.openFollowedUserProfile(userId, item.nick || '口袋用户', item.avatar || '', false);
                 });
             }
-            row.appendChild(nick);
+            return nick;
+        }
+
+        function createLiveDanmuListRow(item) {
+            const row = document.createElement('div');
+            row.className = 'live-danmu-list-row';
+            row.dataset.kind = item.kind || 'barrage';
+            row.appendChild(createLiveDanmuSender(item, 'live-danmu-list-nick', '礼物'));
             const text = document.createElement('span');
             text.className = 'live-danmu-list-text';
             if (item.kind === 'welcome' && Array.isArray(item.richText)) {
@@ -638,11 +740,13 @@
 
         function drawLiveDanmu(item, player, { emitToPlayer = true } = {}) {
             if (!item?.text) return;
-            appendLiveDanmuListItem(item);
+            const detached = window.desktop?.isLiveWindow;
+            if (detached) appendDetachedLiveDanmu(item, player);
+            else appendLiveDanmuListItem(item);
             if (item.kind === 'gift') showDesktopGiftEffect(item, player);
             if (item.kind === 'gift') giftAnimationPlayer?.enqueue(item, player);
             const plugin = player?.plugins?.artplayerPluginDanmuku;
-            if (emitToPlayer && typeof plugin?.emit === 'function') {
+            if (!detached && emitToPlayer && typeof plugin?.emit === 'function') {
                 void Promise.resolve(plugin.emit({
                     text: formatLiveDanmuDisplayText(item),
                     mode: item.kind === 'system' ? 1 : 0,
@@ -727,11 +831,18 @@
 
         function clearDanmuOverlay() {
             clearGiftVisuals();
-            resetLiveDanmuList();
+            if (window.desktop?.isLiveWindow) clearDetachedLiveDanmu();
+            else resetLiveDanmuList();
         }
 
         function closeDanmakuComposer() {
-            document.getElementById('live-danmu-composer')?.remove();
+            const form = document.getElementById('live-danmu-composer');
+            if (!form) return;
+            if (window.desktop?.isLiveWindow) {
+                setDanmakuComposerEnabled(false);
+            } else {
+                form.remove();
+            }
         }
 
         function ensureDanmakuComposer(onSubmit) {
@@ -750,7 +861,7 @@
                     <div class="live-danmu-composer-field">
                         <input id="live-danmu-composer-input" class="live-danmu-composer-input" type="text"
                             maxlength="100" autocomplete="off" placeholder="说点什么吧" aria-label="弹幕内容">
-                        <span class="live-danmu-composer-count">0 / 100</span>
+                        ${window.desktop?.isLiveWindow ? '' : '<span class="live-danmu-composer-count">0 / 100</span>'}
                     </div>
                     <button id="live-danmu-composer-submit" type="submit" class="btn btn-primary">发送</button>
                     <span class="live-danmu-composer-error" role="alert"></span>`;
@@ -763,17 +874,16 @@
             const errorText = form.querySelector('.live-danmu-composer-error');
             const sendButton = form.querySelector('#live-danmu-composer-submit');
             form.__yayaSubmitDanmaku = onSubmit;
-            form.dataset.connectionEnabled = 'true';
             if (form.dataset.ready !== 'true') {
                 form.dataset.ready = 'true';
                 input.addEventListener('input', () => {
-                    count.textContent = `${Array.from(input.value).length} / 100`;
+                    if (count) count.textContent = `${Array.from(input.value).length} / 100`;
                     errorText.textContent = '';
                     errorText.style.display = 'none';
                 });
                 form.addEventListener('submit', async event => {
                     event.preventDefault();
-                    if (form.dataset.submitting === 'true' || input.disabled) return;
+                    if (form.dataset.connectionEnabled !== 'true' || form.dataset.submitting === 'true') return;
                     const text = input.value.trim();
                     if (!text) {
                         errorText.textContent = '请输入弹幕内容';
@@ -790,22 +900,21 @@
                     try {
                         await form.__yayaSubmitDanmaku(text);
                         input.value = '';
-                        count.textContent = '0 / 100';
+                        if (count) count.textContent = '0 / 100';
                     } catch (error) {
                         errorText.textContent = error?.message || '发送弹幕失败';
                         errorText.style.display = 'block';
                     } finally {
                         form.dataset.submitting = 'false';
                         const enabled = form.dataset.connectionEnabled === 'true';
-                        input.disabled = !enabled;
+                        input.disabled = !enabled && !window.desktop?.isLiveWindow;
                         sendButton.disabled = !enabled;
                         sendButton.textContent = '发送';
                         if (enabled) input.focus();
                     }
                 });
             }
-            input.disabled = false;
-            sendButton.disabled = false;
+            setDanmakuComposerEnabled(typeof onSubmit === 'function');
             return { form, input, sendButton };
         }
 
@@ -816,9 +925,11 @@
             const sendButton = form.querySelector('#live-danmu-composer-submit');
             const errorText = form.querySelector('.live-danmu-composer-error');
             form.dataset.connectionEnabled = enabled ? 'true' : 'false';
-            if (input) input.disabled = !enabled;
-            if (sendButton) sendButton.disabled = !enabled;
-            if (message && errorText) {
+            const detached = window.desktop?.isLiveWindow;
+            const submitting = form.dataset.submitting === 'true';
+            if (input) input.disabled = submitting || (!detached && !enabled);
+            if (sendButton) sendButton.disabled = submitting || !enabled;
+            if (!detached && message && errorText) {
                 errorText.textContent = message;
                 errorText.style.display = 'block';
             } else if (errorText) {
@@ -874,7 +985,6 @@
             sessionSequence += 1;
             teardownCurrentInstance();
             if (clearUi) {
-                closeDanmakuComposer();
                 clearDanmuOverlay();
                 clearConnectionStatus();
             }
@@ -915,6 +1025,7 @@
             const connectionId = `desktop-${Date.now()}-${sessionId}`;
             teardownCurrentInstance();
             clearDanmuOverlay();
+            if (window.desktop?.isLiveWindow) setDanmakuComposerEnabled(false);
             setConnectionStatus('connecting', '实时弹幕连接中');
 
             let destroyed = false;

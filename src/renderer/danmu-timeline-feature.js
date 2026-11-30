@@ -1,4 +1,5 @@
 (function () {
+    const { splitReplaySubtitleCues } = require('../common/replay-subtitle-text');
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createDanmuTimelineFeature = function createDanmuTimelineFeature(deps) {
@@ -14,6 +15,7 @@
 
         const COS_BASE_URL = `${DATA_BASE_URL}/subtitles`;
         const DANMU_FOLLOW_STORAGE_KEY = 'yaya_danmu_follow_enabled';
+        const subtitleIpc = !isWebRuntime && window.desktop?.ipcRenderer;
 
         function readDanmuFollowPreference() {
             try {
@@ -36,6 +38,7 @@
         let currentSubtitleList = [];
         let currentTimelineMode = 'danmu';
         let currentSubtitleUrl = '';
+        let replaySubtitle;
         let lastActiveIndex = -1;
         let danmuFollowEnabled = readDanmuFollowPreference();
         const TIMELINE_ROW_HEIGHT = 36;
@@ -150,17 +153,12 @@
             renderTimelineWindow(true);
         }
 
-        function parseSRT(srtText) {
+        function parseSRT(srtText, local = false) {
             const result = [];
             if (!srtText || typeof srtText !== 'string') return result;
 
             const pattern = "(\\d{1,2}:\\d{1,2}:\\d{1,2}[,.]\\d{1,3})\\s*-->\\s*(\\d{1,2}:\\d{1,2}:\\d{1,2}[,.]\\d{1,3})";
             const timeRegex = new RegExp(pattern);
-            const normalizedText = srtText.replace(/(\d{1,2}:\d{1,2}:\d{1,2}[,.]\d{1,3}\s*-->)/g, '\n$1');
-            const lines = normalizedText.split('\n');
-
-            let currentItem = null;
-
             const parseTime = (str) => {
                 const parts = str.replace(',', '.').split(':');
                 return (+parts[0]) * 3600 + (+parts[1]) * 60 + parseFloat(parts[2]);
@@ -171,6 +169,26 @@
                 return s.split(':')[0].length === 1 ? '0' + s : s;
             };
 
+            const makeItem = ([, start, end], text = '') => ({
+                time: parseTime(start),
+                endTime: parseTime(end),
+                vttStart: formatVTT(start),
+                vttEnd: formatVTT(end),
+                text,
+                name: '字幕'
+            });
+
+            if (local) {
+                return srtText.trim().split(/\r?\n[ \t]*\r?\n/).flatMap(block => {
+                    const [, timing, ...content] = block.split(/\r?\n/);
+                    const match = timing?.match(timeRegex);
+                    return match ? [makeItem(match, content.join(' ').trim())] : [];
+                });
+            }
+
+            const normalizedText = srtText.replace(/(\d{1,2}:\d{1,2}:\d{1,2}[,.]\d{1,3}\s*-->)/g, '\n$1');
+            const lines = normalizedText.split('\n');
+            let currentItem = null;
             for (let line of lines) {
                 line = line.trim();
                 if (!line) continue;
@@ -179,17 +197,7 @@
                 if (timeMatch) {
                     if (currentItem) result.push(currentItem);
 
-                    const startStr = timeMatch[1];
-                    const endStr = timeMatch[2];
-
-                    currentItem = {
-                        time: parseTime(startStr),
-                        endTime: parseTime(endStr),
-                        vttStart: formatVTT(startStr),
-                        vttEnd: formatVTT(endStr),
-                        text: '',
-                        name: '字幕'
-                    };
+                    currentItem = makeItem(timeMatch);
                 } else if (currentItem) {
                     if (/^\d+$/.test(line)) continue;
                     currentItem.text += (currentItem.text ? ' ' : '') + line;
@@ -274,8 +282,8 @@
             return candidates;
         }
 
-        async function fetchCosSubtitle(nickname, rawT, item = null) {
-            if (!nickname || !rawT) return null;
+        async function fetchCosSubtitle(nickname, rawT, item, signal) {
+            if (!nickname || !Number(rawT)) return { status: 'unknown' };
 
             const d = new Date(Number(rawT));
             const offset = d.getTimezoneOffset() * 60000;
@@ -288,42 +296,181 @@
             const fileName = `【${nickname}】${fTimestamp}.srt`;
             const folderCandidates = getSubtitleFolderCandidates(item, nickname);
 
+            let failed = false;
             for (const folderName of folderCandidates) {
+                if (signal.aborted) break;
                 const srtUrl = `${COS_BASE_URL}/${encodeURIComponent(folderName)}/${encodeURIComponent(fileName)}`;
-
-                console.log(`🔍 [字幕请求] 正在从云端获取: ${folderName}/${fileName}`);
-
                 try {
-                    const res = await fetch(`${srtUrl}?t=${Date.now()}`);
-
+                    const res = await fetch(`${srtUrl}?t=${Date.now()}`, {
+                        signal: AbortSignal.any([signal, AbortSignal.timeout(12000)])
+                    });
                     if (res.ok) {
-                        const text = await res.text();
-                        console.log(`[字幕加载成功] 来源于云端: ${folderName}`);
-                        return { text, url: srtUrl, fileName };
+                        const entries = parseSRT(await res.text()).filter(entry => entry.text && entry.endTime > entry.time);
+                        if (entries.length) return { status: 'found', entries };
                     }
-
-                    console.log(`[字幕提示] 云端未找到: ${folderName}/${fileName} (${res.status})`);
-                } catch (err) {
-                    console.error(`[字幕请求错误] ${folderName}/${fileName}:`, err.message);
+                    if (res.status !== 404 && res.status !== 410) failed = true;
+                } catch {
+                    failed = true;
                 }
             }
-
-            return null;
+            return { status: failed ? 'error' : 'missing' };
         }
 
-        function renderDanmuListUI(danmuData) {
+        function formatVttTime(seconds) {
+            const millis = Math.max(0, Math.round(seconds * 1000));
+            const pad = (value, length = 2) => String(value).padStart(length, '0');
+            const hours = pad(Math.floor(millis / 3600000));
+            const minutes = pad(Math.floor(millis / 60000) % 60);
+            const wholeSeconds = pad(Math.floor(millis / 1000) % 60);
+            return `${hours}:${minutes}:${wholeSeconds}.${pad(millis % 1000, 3)}`;
+        }
+
+        function setReplaySubtitle(entries, local) {
+            const art = getArt();
+            currentSubtitleList = local ? entries.flatMap(item =>
+                splitReplaySubtitleCues(item.text, item.time, item.endTime).map(({ text, start, end }) => ({
+                    ...item, text, time: start, endTime: end, vttStart: formatVttTime(start), vttEnd: formatVttTime(end)
+                }))
+            ) : entries;
+            if (art?.subtitle && currentSubtitleList.length) {
+                const content = currentSubtitleList.map(item => {
+                    const text = local ? item.text.replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char])) : item.text;
+                    return `${item.vttStart} --> ${item.vttEnd}\n${text}\n\n`;
+                });
+                if (currentSubtitleUrl) URL.revokeObjectURL(currentSubtitleUrl);
+                currentSubtitleUrl = URL.createObjectURL(new Blob(['WEBVTT\n\n', ...content], { type: 'text/vtt;charset=utf-8' }));
+                Promise.resolve(art.subtitle.switch(currentSubtitleUrl, { type: 'vtt', name: local ? '本机字幕' : '云端字幕' }))
+                    .catch(error => window.YayaRendererUtils?.reportIgnoredError?.(error, 'replay-subtitles'));
+            }
+            if (currentTimelineMode === 'subtitle') refreshTimelineListUI();
+        }
+
+        function clearReplaySubtitle() {
+            const previous = replaySubtitle;
+            replaySubtitle = null;
+            previous?.lookup?.abort();
+            if (previous?.jobId) void subtitleIpc.invoke('cancel-replay-subtitles', previous.jobId).catch(() => {});
+            if (currentSubtitleUrl) URL.revokeObjectURL(currentSubtitleUrl);
+            currentSubtitleUrl = '';
+        }
+
+        function refreshSubtitlePanel(replay) {
+            if (replay === replaySubtitle && currentTimelineMode === 'subtitle') refreshTimelineListUI();
+        }
+
+        async function loadLocalSubtitleState(replay) {
+            if (!subtitleIpc || !replay.id || !/^https?:\/\//i.test(replay.source)) return;
+            const request = {};
+            replay.localRequest = request;
+            try {
+                const local = await subtitleIpc.invoke('get-replay-subtitle-state', replay.id);
+                if (replay !== replaySubtitle || replay.localRequest !== request) return;
+                replay.model = local;
+                replay.error = '';
+                if (local.text) setReplaySubtitle(parseSRT(local.text, true), true);
+            } catch {
+                if (replay !== replaySubtitle || replay.localRequest !== request) return;
+                replay.error = '无法读取本机字幕状态';
+            }
+            refreshSubtitlePanel(replay);
+        }
+
+        async function loadReplaySubtitles(replay) {
+            replay.lookup?.abort();
+            const lookup = new AbortController();
+            replay.lookup = lookup;
+            replay.status = 'checking';
+            replay.error = '';
+            refreshSubtitlePanel(replay);
+            const result = await fetchCosSubtitle(replay.nickname, replay.startTime, replay.item, lookup.signal);
+            if (replay !== replaySubtitle || lookup.signal.aborted) return;
+            replay.status = result.status;
+            if (result.status === 'found') {
+                setReplaySubtitle(result.entries, false);
+                return;
+            }
+            if (result.status === 'missing') await loadLocalSubtitleState(replay);
+            refreshSubtitlePanel(replay);
+        }
+
+        async function generateLocalSubtitle(replay) {
+            const duration = getArt()?.video?.duration;
+            if (!Number.isFinite(duration) || duration <= 0) {
+                replay.error = '请等回放加载完成后重试';
+                refreshSubtitlePanel(replay);
+                return;
+            }
+            const jobId = crypto.randomUUID();
+            replay.jobId = jobId;
+            replay.error = '';
+            replay.progress = 0;
+            refreshSubtitlePanel(replay);
+            try {
+                const result = await subtitleIpc.invoke('generate-replay-subtitles', {
+                    replayId: replay.id, source: replay.source, duration, modelId: replay.model.modelId, jobId
+                });
+                if (replay !== replaySubtitle) return;
+                if (result.text) setReplaySubtitle(parseSRT(result.text, true), true);
+                else replay.error = result.cancelled ? '已取消生成字幕' : result.error;
+            } catch {
+                replay.error = '字幕生成失败，请重试';
+            } finally {
+                replay.jobId = '';
+                replay.cancelling = false;
+                refreshSubtitlePanel(replay);
+            }
+        }
+
+        async function downloadSubtitleModel(replay) {
+            replay.error = '';
+            replay.downloadingModel = true;
+            refreshSubtitlePanel(replay);
+            try {
+                await subtitleIpc.invoke('download-room-voice-model', replay.model.modelId);
+                if (replay === replaySubtitle) await loadLocalSubtitleState(replay);
+            } catch {
+                replay.error = '模型下载失败，请稍后重试';
+            } finally {
+                replay.downloadingModel = false;
+                replay.modelProgress = 0;
+                refreshSubtitlePanel(replay);
+            }
+        }
+
+        subtitleIpc?.on?.('replay-subtitle-progress', (_event, { jobId, progress }) => {
+            if (replaySubtitle?.jobId !== jobId) return;
+            replaySubtitle.progress = progress;
+            const status = document.getElementById('replay-subtitle-generation-status');
+            if (status && !replaySubtitle.cancelling) status.textContent = `正在生成字幕 · ${progress}%`;
+        });
+
+        subtitleIpc?.on?.('room-voice-recognition-state', (_event, state) => {
+            const replay = replaySubtitle;
+            if (!replay || replay.status !== 'missing' || replay.jobId || currentSubtitleList.length) return;
+            if (replay.downloadingModel && state.downloadingModelId === replay.model?.modelId) {
+                replay.modelProgress = state.progress;
+                const status = document.getElementById('replay-subtitle-model-status');
+                if (status) status.textContent = `正在下载 ${replay.model.modelName} · ${state.progress}%`;
+            } else if (replay.model && !replay.downloadingModel && (state.modelId !== replay.model.modelId
+                || (state.model === 'ready') !== replay.model.ready)) {
+                void loadLocalSubtitleState(replay);
+            }
+        });
+
+        function renderDanmuListUI(danmuData, replay = null) {
             const wrapper = document.getElementById('danmu-timeline-wrapper');
             const container = document.getElementById('danmu-list-body');
 
+            clearReplaySubtitle();
             lastActiveIndex = -1;
             currentDanmuList = danmuData || [];
             currentSubtitleList = [];
             currentTimelineMode = 'danmu';
-            currentSubtitleUrl = '';
+            timelineSearchTerm = '';
 
             if (!wrapper || !container) return;
             const playbackMode = getCurrentMode();
-            if (playbackMode === 'live' || playbackMode === 'meet-live') {
+            if (!replay && (playbackMode === 'live' || playbackMode === 'meet-live')) {
                 wrapper.style.display = 'none';
                 return;
             }
@@ -355,36 +502,16 @@
                 });
             }
 
+            const item = getCurrentPlayingItem();
+            replaySubtitle = {
+                ...replay,
+                item,
+                nickname: item?.userInfo?.nickname || item?.nickname || '',
+                startTime: item?.startTime || item?.ctime,
+                status: 'checking'
+            };
             refreshTimelineListUI();
-
-            const currentPlayingItem = getCurrentPlayingItem();
-            if (currentPlayingItem && (currentPlayingItem.startTime || currentPlayingItem.ctime)) {
-                const nickname = currentPlayingItem.userInfo ? currentPlayingItem.userInfo.nickname : (currentPlayingItem.nickname || '');
-                const rawT = currentPlayingItem.startTime || currentPlayingItem.ctime;
-
-                if (nickname) {
-                    fetchCosSubtitle(nickname, rawT, currentPlayingItem).then(res => {
-                        if (res && res.text) {
-                            currentSubtitleUrl = res.url;
-                            currentSubtitleList = parseSRT(res.text);
-
-                            let cleanVttContent = "WEBVTT\n\n";
-                            currentSubtitleList.forEach(item => {
-                                cleanVttContent += `${item.vttStart} --> ${item.vttEnd}\n${item.text}\n\n`;
-                            });
-
-                            const blob = new Blob([cleanVttContent], { type: 'text/vtt;charset=utf-8' });
-                            const url = URL.createObjectURL(blob);
-                            const art = getArt();
-
-                            if (art && art.subtitle) {
-                                art.subtitle.switch(url, { type: 'vtt', name: '云端字幕' });
-                            }
-                            if (currentTimelineMode === 'subtitle') refreshTimelineListUI();
-                        }
-                    });
-                }
-            }
+            void loadReplaySubtitles(replaySubtitle);
         }
 
         function switchTimelineMode(mode) {
@@ -481,10 +608,11 @@
                 virtualWindowStart = -1;
                 virtualWindowEnd = -1;
                 const sourceList = getCurrentTimelineList();
-                const emptyText = timelineSearchTerm && sourceList.length
-                    ? '没有匹配的结果'
-                    : (currentTimelineMode === 'subtitle' ? '未在云端找到字幕文件' : '暂无弹幕数据');
-                container.innerHTML = `<div style="text-align: center; padding: 40px; color: var(--text-sub);">${emptyText}</div>`;
+                if (currentTimelineMode === 'subtitle' && !sourceList.length) {
+                    renderSubtitleEmpty(container);
+                } else {
+                    container.innerHTML = `<div style="text-align: center; padding: 40px; color: var(--text-sub);">${sourceList.length ? '没有匹配的结果' : '暂无弹幕数据'}</div>`;
+                }
                 return;
             }
 
@@ -530,6 +658,59 @@
                 fragment.appendChild(bottomSpacer);
             }
             container.replaceChildren(fragment);
+        }
+
+        function renderSubtitleEmpty(container) {
+            const replay = replaySubtitle;
+            const panel = document.createElement('div');
+            panel.style.cssText = 'text-align: center; padding: 40px; color: var(--text-sub);';
+            const status = document.createElement('div');
+            status.setAttribute('role', 'status');
+            panel.append(status);
+            const addAction = (label, handler, disabled = false) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn btn-secondary';
+                button.style.cssText = 'margin-top: 12px; padding: 0 12px;';
+                button.textContent = label;
+                button.disabled = disabled;
+                button.addEventListener('click', handler);
+                panel.append(button);
+            };
+            if (!subtitleIpc) {
+                status.textContent = '未在云端找到字幕文件';
+            } else if (replay?.status === 'checking') {
+                status.textContent = '正在查询云端字幕';
+            } else if (replay?.status === 'error') {
+                status.textContent = '云端字幕查询失败';
+                addAction('重试', () => loadReplaySubtitles(replay));
+            } else if (replay?.status === 'unknown') {
+                status.textContent = '缺少回放信息，无法查询云端字幕';
+            } else if (replay?.jobId) {
+                status.id = 'replay-subtitle-generation-status';
+                status.textContent = replay.cancelling ? '正在取消' : `正在生成字幕 · ${replay.progress}%`;
+                addAction('取消', () => {
+                    replay.cancelling = true;
+                    refreshSubtitlePanel(replay);
+                    void subtitleIpc.invoke('cancel-replay-subtitles', replay.jobId).catch(() => {
+                        replay.cancelling = false;
+                        refreshSubtitlePanel(replay);
+                    });
+                }, replay.cancelling);
+            } else if (replay?.downloadingModel) {
+                status.id = 'replay-subtitle-model-status';
+                status.textContent = `正在下载 ${replay.model.modelName} · ${replay.modelProgress || 0}%`;
+            } else {
+                status.textContent = replay?.error || '未在云端找到字幕文件';
+                if (replay?.model) {
+                    status.textContent += ` · ${replay.model.modelName}`;
+                    if (replay.model.ready) addAction('生成字幕', () => generateLocalSubtitle(replay));
+                    else addAction('下载模型', () => downloadSubtitleModel(replay));
+                } else if (replay?.error) {
+                    addAction('重试', () => loadLocalSubtitleState(replay));
+                }
+            }
+            container.replaceChildren(panel);
         }
 
         function handleTimelineScroll() {
@@ -687,6 +868,7 @@
         }
 
         function resetTimelinePanel() {
+            clearReplaySubtitle();
             const timelineWrapper = document.getElementById('danmu-timeline-wrapper');
             if (timelineWrapper) timelineWrapper.style.display = 'none';
             const danmuBody = document.getElementById('danmu-list-body');
@@ -698,7 +880,6 @@
             lastActiveIndex = -1;
             currentDanmuList = [];
             currentSubtitleList = [];
-            currentSubtitleUrl = '';
             visibleTimelineEntries = [];
             visibleTimelinePositionByIndex = new Map();
             timelineSearchTerm = '';

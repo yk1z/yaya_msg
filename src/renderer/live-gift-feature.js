@@ -376,9 +376,11 @@
             const btn = document.getElementById('btn-confirm-send-gift');
             if (btn) {
                 const name = currentGift.dataset.name || '礼物';
+                const isDetached = window.desktop?.isLiveWindow;
+                const cost = currentGift.dataset.cost;
                 btn.disabled = false;
-                btn.innerText = window.YayaRendererUtils.t(`发送 ${name}`);
-                btn.title = window.YayaRendererUtils.t(`发送 ${name} (消耗 ${currentGift.dataset.cost} 鸡腿)`);
+                btn.innerText = window.YayaRendererUtils.t(isDetached ? '发送' : `发送 ${name}`);
+                btn.title = window.YayaRendererUtils.t(isDetached ? `消耗 ${cost} 鸡腿` : `发送 ${name} (消耗 ${cost} 鸡腿)`);
             }
         }
 
@@ -452,7 +454,7 @@
             liveGiftSending = true;
             const sendRevision = ++liveGiftSendRevision;
             btn.disabled = true;
-            btn.innerText = '...';
+            if (!window.desktop?.isLiveWindow) btn.innerText = '...';
             if (numInput) numInput.disabled = true;
 
             const liveId = currentPlayingItem.liveId;

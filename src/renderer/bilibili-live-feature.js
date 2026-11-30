@@ -851,6 +851,7 @@
                     })
                 }
             });
+            window.YayaRendererFeatures.installArtPlayerControlAutoHide?.(player);
             bilibiliArt = player;
             setArt(player);
             const resize = () => { if (rotation % 180) applyTransform(player, false); };

@@ -25,6 +25,7 @@
             getCurrentPlayingItem,
             getLiveAnnouncementDismissed,
             getNimInstance,
+            getPlaybackViewToken,
             getSelectedLiveGiftId,
             initArtLiveDanmu,
             ipcRenderer,
@@ -45,7 +46,10 @@
         } = deps;
 
         let pendingLiveReconnectTimer = null;
+        let playbackRequestRevision = 0;
         let playerStartRevision = 0;
+        let liveProxyActive = false;
+        let detachedLiveDanmuVisible = true;
         const LIVE_STALL_RECOVERY_DELAY = 5000;
         const WEB_HLS_STALL_RECOVERY_DELAY = 10200;
         const MEDIA_SIGNATURE_TIMEOUT_MS = 6000;
@@ -56,6 +60,39 @@
 
         function getLiveReconnectDelay(attempt = 0) {
             return Math.min(5000 + Math.max(0, (Number(attempt) || 0) - 1) * 5000, 30000);
+        }
+
+        function createDetachedLiveDanmuControl() {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'detached-live-danmu-toggle';
+            button.setAttribute('aria-label', '弹幕');
+            const icon = document.createElement('span');
+            icon.setAttribute('aria-hidden', 'true');
+            button.appendChild(icon);
+            const icons = window.artplayerPluginDanmuku?.icons;
+            return {
+                name: 'detached-live-danmu',
+                position: 'right',
+                index: 20,
+                html: button,
+                mounted() {
+                    const update = () => {
+                        this.template.$player.classList.toggle('detached-live-danmu-off', !detachedLiveDanmuVisible);
+                        button.setAttribute('aria-pressed', String(detachedLiveDanmuVisible));
+                        button.title = detachedLiveDanmuVisible ? '隐藏弹幕' : '显示弹幕';
+                        const svg = detachedLiveDanmuVisible ? icons?.$on : icons?.$off;
+                        if (svg) icon.innerHTML = svg;
+                        else icon.textContent = '弹';
+                    };
+                    button.addEventListener('click', event => {
+                        event.stopPropagation();
+                        detachedLiveDanmuVisible = !detachedLiveDanmuVisible;
+                        update();
+                    });
+                    update();
+                }
+            };
         }
 
         function isLivePlayerViewOpen() {
@@ -764,6 +801,7 @@
             if (!art?.video) return;
             const video = art.video;
             const liveId = String(options.liveId || '');
+            const isCurrent = options.isCurrent;
             const streamType = String(options.streamType || '');
             const stallRecoveryDelay = streamType === 'm3u8' && window.desktop?.platform === 'web'
                 ? WEB_HLS_STALL_RECOVERY_DELAY
@@ -789,7 +827,7 @@
             };
 
             const reloadLive = async (reason = '播放停滞') => {
-                if (disposed || recovering || getArt() !== art || !isLivePlayerViewOpen()) return;
+                if (disposed || recovering || !isCurrent() || getArt() !== art || !isLivePlayerViewOpen()) return;
                 recovering = true;
                 clearStallTimer();
                 const nextAttempt = recoveryAttempt + 1;
@@ -798,7 +836,8 @@
                 await startPlayer(sourceUrl, title, true, chatroomId, vodDanmuData, {
                     clearAuxPanels: false,
                     autoRecoveryAttempt: nextAttempt,
-                    liveId
+                    liveId,
+                    isCurrent
                 });
             };
 
@@ -1030,8 +1069,17 @@
 
             const giftPanel = document.getElementById('live-gift-panel');
             const giftArrow = document.getElementById('gift-panel-arrow');
+            const giftQuantity = document.getElementById('live-gift-num');
+            const giftSendButton = document.getElementById('btn-confirm-send-gift');
             if (giftPanel) giftPanel.style.display = 'none';
             if (giftArrow) giftArrow.style.transform = 'rotate(0deg)';
+            if (giftQuantity) giftQuantity.value = giftQuantity.defaultValue;
+            if (giftSendButton) {
+                giftSendButton.disabled = true;
+                giftSendButton.textContent = window.YayaRendererUtils.t('发送');
+                giftSendButton.removeAttribute('title');
+            }
+            giftContainer?.querySelector('.gift-control-bar')?.setAttribute('aria-expanded', 'false');
             if (typeof setSelectedLiveGiftId === 'function') {
                 setSelectedLiveGiftId(null);
             }
@@ -1140,7 +1188,16 @@
             playerView.style.display = 'flex';
         }
 
-        async function playLiveStream(item, mode, { isCurrent = () => true } = {}) {
+        async function playLiveStream(item, mode, { isCurrent: isRequested = () => true } = {}) {
+            if (!isRequested()) return;
+            destroyPlayers();
+            const revision = playbackRequestRevision;
+            const viewToken = getPlaybackViewToken?.();
+            const accountGeneration = window.getPocketAccountSessionGeneration?.();
+            const isCurrent = () => revision === playbackRequestRevision
+                && viewToken === getPlaybackViewToken?.()
+                && accountGeneration === window.getPocketAccountSessionGeneration?.()
+                && isRequested();
             if (typeof setCurrentPlayingItem === 'function') {
                 setCurrentPlayingItem(item);
             }
@@ -1251,9 +1308,6 @@
                     }
 
                     if (!isCurrent()) return;
-                    if (typeof renderDanmuListUI === 'function') {
-                        renderDanmuListUI(danmuData);
-                    }
                     const chatroomId = res.content.chatroomId
                         || res.content.roomId
                         || hydratedItem.chatroomId
@@ -1280,10 +1334,12 @@
                 liveId = '',
                 isCurrent = () => true
             } = options || {};
+            if (!isCurrent()) return;
             url = normalizePlaybackUrl(url);
             const replayId = String(liveId || '').trim();
             const rememberReplay = Boolean(replayId && !isLiveContent && window.desktop && window.desktop.platform !== 'web');
-            destroyPlayers({ clearTimeline: isLiveContent, clearAuxPanels });
+            const useDetachedLiveDanmu = isLiveContent && window.desktop?.isLiveWindow;
+            clearPlayer({ clearTimeline: isLiveContent || clearAuxPanels, clearAuxPanels });
             const startRevision = playerStartRevision;
             const isCurrentStart = () => startRevision === playerStartRevision && isCurrent();
             const container = document.getElementById('live-player-container');
@@ -1296,7 +1352,9 @@
                     const liveProxyPayload = window.desktop?.platform === 'web'
                         ? { url: sourceUrl, liveId }
                         : sourceUrl;
+                    liveProxyActive = true;
                     url = await ipcRenderer.invoke('start-live-proxy', liveProxyPayload);
+                    if (!isCurrentStart()) return;
                     await new Promise(resolve => setTimeout(resolve, 1000));
                 } catch (error) {
                     if (!isCurrentStart()) return;
@@ -1381,6 +1439,13 @@
                 autoplay: isLiveContent,
                 autoPlayback: rememberReplay,
                 ...(rememberReplay ? { id: `yaya-replay:${replayId}` } : {}),
+                ...(useDetachedLiveDanmu ? {
+                    controls: [createDetachedLiveDanmuControl()],
+                    cssVar: {
+                        '--art-control-height': '38px',
+                        '--art-control-icon-size': '30px'
+                    }
+                } : {}),
                 theme: '#FF8EBF',
                 autoSize: false,
                 fullscreen: true,
@@ -1534,7 +1599,7 @@
                         return item.html;
                     }
                 }],
-                plugins: [artplayerPluginDanmuku({
+                plugins: useDetachedLiveDanmu ? [] : [artplayerPluginDanmuku({
                     danmuku: isLiveContent ? [] : vodDanmuData,
                     speed: 8,
                     opacity: 1,
@@ -1669,7 +1734,14 @@
             }
 
             setArt(nextArt);
+            window.YayaRendererFeatures.installArtPlayerControlAutoHide?.(nextArt);
             if (!isLiveContent) nextArt.yayaReplayMediaSession = window.YayaReplayMediaSession?.attach(nextArt.video, title);
+            if (!isLiveContent && !clearAuxPanels) {
+                renderDanmuListUI?.(vodDanmuData, window.desktop?.platform === 'web' ? null : {
+                    id: replayId ? `member:${replayId}` : '',
+                    source: sourceUrl
+                });
+            }
 
             const updateDanmukuEmitterCopy = () => {
                 const input = nextArt.template?.$player?.querySelector?.('.artplayer-plugin-danmuku .apd-input');
@@ -1681,14 +1753,15 @@
                 installArtLiveRecovery(nextArt, sourceUrl, title, chatroomId, vodDanmuData, {
                     liveId,
                     streamType: playbackType,
-                    autoRecoveryAttempt
+                    autoRecoveryAttempt,
+                    isCurrent
                 });
             }
 
             if (chatroomId && isLiveContent) {
                 void Promise.resolve(initArtLiveDanmu(chatroomId, nextArt, {
                     liveId,
-                    usePlayerEmitter: true
+                    usePlayerEmitter: !useDetachedLiveDanmu
                 })).then(connection => {
                     if (getArt() !== nextArt) {
                         connection?.destroy?.();
@@ -1736,15 +1809,26 @@
             });
         }
 
-        function destroyPlayers(options = {}) {
+        function destroyPlayers(options) {
+            playbackRequestRevision += 1;
+            clearPlayer(options);
+            setCurrentPlayingItem?.(null);
+        }
+
+        function clearPlayer({ clearTimeline = true, clearAuxPanels = true } = {}) {
             playerStartRevision += 1;
-            const { clearTimeline = true, clearAuxPanels = true } = options;
             const currentArt = getArt();
             const nimInstance = getNimInstance();
 
             if (pendingLiveReconnectTimer) {
                 clearTimeout(pendingLiveReconnectTimer);
                 pendingLiveReconnectTimer = null;
+            }
+            if (liveProxyActive) {
+                liveProxyActive = false;
+                void ipcRenderer.invoke('stop-live-proxy').catch(error => {
+                    window.YayaRendererUtils.reportIgnoredError(error, 'player-core:stop-live-proxy');
+                });
             }
 
             if (typeof stopRoomRadio === 'function') {

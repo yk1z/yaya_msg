@@ -5,6 +5,104 @@
         return String(value || '').trim().toLocaleLowerCase('zh-CN');
     }
 
+    function createSettingsDropdown(select, menuId) {
+        const label = select.getAttribute('aria-label');
+        select.hidden = true;
+        const picker = document.createElement('div');
+        picker.className = 'flip-default-dropdown-wrapper desktop-settings-dropdown';
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.id = `${select.id}-trigger`;
+        trigger.className = 'input-control desktop-settings-dropdown-trigger';
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.setAttribute('aria-controls', menuId);
+        const arrow = document.createElement('span');
+        arrow.className = 'flip-default-dropdown-arrow';
+        arrow.textContent = '▼';
+        arrow.setAttribute('aria-hidden', 'true');
+        const menu = document.createElement('div');
+        menu.id = menuId;
+        menu.className = 'suggestion-box';
+        menu.setAttribute('role', 'listbox');
+        menu.setAttribute('aria-label', label);
+        let options = [];
+
+        function sync() {
+            if (options.length !== select.options.length) {
+                options = Array.from(select.options, option => {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'suggestion-item';
+                    button.tabIndex = -1;
+                    button.setAttribute('role', 'option');
+                    button.dataset.value = option.value;
+                    button.textContent = option.textContent;
+                    button.addEventListener('click', () => {
+                        closeMenu();
+                        trigger.focus();
+                        select.value = option.value;
+                        select.dispatchEvent(new Event('change', { bubbles: true }));
+                    });
+                    return button;
+                });
+                menu.replaceChildren(...options);
+            }
+            const selectedText = select.selectedOptions[0]?.textContent;
+            trigger.textContent = selectedText || label;
+            trigger.setAttribute('aria-label', selectedText ? `${label}，${selectedText}` : label);
+            trigger.setAttribute('aria-disabled', String(select.disabled));
+            options.forEach(option => option.setAttribute('aria-selected', String(option.dataset.value === select.value)));
+            if (select.disabled) closeMenu();
+        }
+
+        function closeMenu() {
+            menu.style.display = 'none';
+            trigger.setAttribute('aria-expanded', 'false');
+        }
+
+        function openMenu() {
+            menu.style.display = 'block';
+            const rect = trigger.getBoundingClientRect();
+            const spaceBelow = innerHeight - rect.bottom;
+            picker.classList.toggle('opens-above', menu.offsetHeight + 4 > spaceBelow && rect.top > spaceBelow);
+            trigger.setAttribute('aria-expanded', 'true');
+        }
+
+        trigger.addEventListener('click', () => {
+            if (select.disabled || !options.length) return;
+            if (menu.style.display === 'block') closeMenu();
+            else openMenu();
+        });
+        picker.addEventListener('keydown', event => {
+            if (select.disabled || !options.length) return;
+            if (event.key === 'Escape' && menu.style.display === 'block') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeMenu();
+                trigger.focus();
+            } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                event.preventDefault();
+                event.stopPropagation();
+                openMenu();
+                const index = options.indexOf(document.activeElement);
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+                    : index < 0 ? Math.max(0, select.selectedIndex)
+                    : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+                options[next].focus();
+            }
+        });
+        document.addEventListener('pointerdown', event => { if (!picker.contains(event.target)) closeMenu(); });
+        picker.addEventListener('focusout', event => { if (!picker.contains(event.relatedTarget)) closeMenu(); });
+        window.addEventListener('yaya:view-changed', closeMenu);
+        select.addEventListener('change', sync);
+        select.addEventListener('yaya:setting-loaded', sync);
+        closeMenu();
+        sync();
+        picker.append(select, trigger, arrow, menu);
+        return { picker, sync };
+    }
+
     function initContactResizing() {
         const minWidth = 220;
         const maxWidth = 420;
@@ -450,6 +548,7 @@
             });
             downloadRow.append(downloadCopy, downloadToggle);
             card.appendChild(downloadRow);
+            window.YayaRendererFeatures.voiceTranscription?.installSettings(card, createSettingsDropdown);
 
             const proxyToggle = document.getElementById('use-yaya-api-proxy');
             const proxyCard = proxyToggle?.closest('.Box-row');
@@ -494,75 +593,8 @@
                 }
                 select.value = window.desktop.appSettings?.getSettingValueSync?.('windowCloseBehavior', 'minimize-to-tray') === 'quit'
                     ? 'quit' : 'minimize-to-tray';
-                select.hidden = true;
-                const picker = document.createElement('div');
-                picker.className = 'flip-default-dropdown-wrapper desktop-close-behavior-picker';
-                const trigger = document.createElement('button');
-                trigger.type = 'button';
-                trigger.className = 'input-control desktop-close-behavior-trigger';
-                trigger.setAttribute('aria-label', '关闭软件');
-                trigger.setAttribute('aria-haspopup', 'listbox');
-                trigger.setAttribute('aria-expanded', 'false');
-                trigger.setAttribute('aria-controls', 'window-close-behavior-dropdown');
-                const arrow = document.createElement('span');
-                arrow.className = 'flip-default-dropdown-arrow';
-                arrow.textContent = '▼';
-                arrow.setAttribute('aria-hidden', 'true');
-                const menu = document.createElement('div');
-                menu.id = 'window-close-behavior-dropdown';
-                menu.className = 'suggestion-box';
-                menu.setAttribute('role', 'listbox');
-                menu.setAttribute('aria-label', '关闭软件');
-                menu.style.display = 'none';
-                const options = Array.from(select.options, option => {
-                    const button = document.createElement('button');
-                    button.type = 'button';
-                    button.className = 'suggestion-item';
-                    button.setAttribute('role', 'option');
-                    button.dataset.value = option.value;
-                    button.textContent = option.textContent;
-                    button.addEventListener('click', () => {
-                        select.value = option.value;
-                        select.dispatchEvent(new Event('change', { bubbles: true }));
-                        closeMenu();
-                        trigger.focus();
-                    });
-                    menu.appendChild(button);
-                    return button;
-                });
-                function syncPicker() {
-                    trigger.textContent = select.selectedOptions[0]?.textContent || '最小化到托盘';
-                    options.forEach(option => option.setAttribute('aria-selected', String(option.dataset.value === select.value)));
-                }
-                function closeMenu() {
-                    menu.style.display = 'none';
-                    trigger.setAttribute('aria-expanded', 'false');
-                }
-                function openMenu() {
-                    picker.classList.toggle('opens-above', trigger.getBoundingClientRect().bottom + 100 > innerHeight);
-                    menu.style.display = 'block';
-                    trigger.setAttribute('aria-expanded', 'true');
-                }
-                trigger.addEventListener('click', () => menu.style.display === 'none' ? openMenu() : closeMenu());
-                picker.addEventListener('keydown', event => {
-                    if (event.key === 'Escape') {
-                        event.preventDefault(); event.stopPropagation(); closeMenu(); trigger.focus();
-                    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-                        event.preventDefault(); event.stopPropagation(); openMenu();
-                        const index = options.indexOf(document.activeElement);
-                        const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-                            : index < 0 ? Math.max(0, options.findIndex(option => option.dataset.value === select.value))
-                            : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
-                        options[next].focus();
-                    }
-                });
-                document.addEventListener('pointerdown', event => { if (!picker.contains(event.target)) closeMenu(); });
-                picker.addEventListener('focusout', event => { if (!picker.contains(event.relatedTarget)) closeMenu(); });
-                window.addEventListener('yaya:view-changed', closeMenu);
-                select.addEventListener('change', syncPicker);
-                select.addEventListener('yaya:setting-loaded', syncPicker);
-                syncPicker();
-                picker.append(select, trigger, arrow, menu);
+                const { picker } = createSettingsDropdown(select, 'window-close-behavior-dropdown');
+                picker.classList.add('desktop-close-behavior-picker');
                 row.append(copy, picker);
                 card.appendChild(row);
                 closeCard.remove();

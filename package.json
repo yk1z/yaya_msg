@@ -10,23 +10,8 @@
     "gift-player:build": "node scripts/build-desktop-gift-player.js",
     "desktop:build": "node scripts/build-desktop-shell.js",
     "start": "npm run desktop:build && npm run gift-player:build && npm run database:build && electron .",
-    "web:build": "node scripts/build-web.js",
-    "web:dev": "npm run web:build && npx wrangler dev",
-    "web:dev:lan": "npm run web:build && npx wrangler dev --ip 0.0.0.0 --port 8787",
-    "web:deploy": "npm run web:build && npx wrangler deploy",
-    "api:start": "node server/yaya-api.mjs",
-    "search:start": "node server/search-api.mjs",
-    "search:collect": "node scripts/collect-message-search.mjs --mode incremental",
-    "search:backfill": "node scripts/collect-message-search.mjs --mode backfill --max-pages 10",
-    "search:test": "node --test test/message-search.test.mjs",
     "pack": "npm run desktop:build && npm run gift-player:build && npm run database:build && node scripts/run-builder.js --dir",
-    "dist": "npm run desktop:build && npm run gift-player:build && npm run database:build && node scripts/run-builder.js",
-    "seine:export-all": "node scripts/export-all-member-channels.js",
-    "seine:compare": "node scripts/compare-member-channels.js",
-    "seine:compare-members": "python scripts/compare-member-profiles.py",
-    "seine:export-compare": "npm run seine:export-all && npm run seine:compare && npm run seine:compare-members",
-    "music:metadata:local": "node scripts/build-r2-music-track-metadata.mjs",
-    "music:metadata:remote": "node scripts/build-r2-music-track-metadata-from-api.mjs"
+    "dist": "npm run desktop:build && npm run gift-player:build && npm run database:build && node scripts/run-builder.js"
   },
   "author": "yk1z <yk1z@users.noreply.github.com>",
   "license": "GPL-3.0-only",
@@ -39,6 +24,7 @@
     "lottie-web": "5.13.0",
     "node-media-server": "^4.4.6",
     "qrcode": "^1.5.4",
+    "sherpa-onnx-node": "2.0.3",
     "zego-express-engine-electron": "3.25.0-51516.1302"
   },
   "devDependencies": {
@@ -82,6 +68,7 @@
     "files": [
       "main.js",
       "src/**/*",
+      "!src/main/assets/silero-vad/**",
       "!src/web/**/*",
       "!src/renderer/*.mjs",
       "!src/renderer/database/app.jsx",
@@ -95,9 +82,16 @@
       "node_modules/**/*",
       "!node_modules/ffmpeg-static/**"
     ],
+    "extraResources": [
+      {
+        "from": "src/main/assets/silero-vad",
+        "to": "silero-vad"
+      }
+    ],
     "asar": true,
     "asarUnpack": [
       "**/*.node",
+      "node_modules/sherpa-onnx-{win,linux,darwin}-*/**",
       "node_modules/zego-express-engine-electron/**"
     ],
     "win": {

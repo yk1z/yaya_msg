@@ -70,8 +70,67 @@ html[data-live-window="true"] #live-player-area {
     flex: 1 1 0 !important; min-height: 0 !important; height: 0 !important;
     width: 100% !important; max-height: none !important; aspect-ratio: auto !important;
 }
-html[data-live-window="true"] #live-announcement-bar { flex: 0 0 auto; max-height: 58px; padding: 8px 12px !important; }
+html[data-live-window="true"] .detached-live-danmu {
+    position: absolute; left: 12px; bottom: calc(var(--art-control-height, 46px) + 10px); z-index: 12;
+    display: flex; flex-direction: column;
+    min-width: min(96px, 78%); max-width: min(78%, 360px); max-height: min(45%, 185px);
+}
+html[data-live-window="true"] .detached-live-danmu-list {
+    position: relative; min-height: 0;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+    overflow: hidden auto; overflow-anchor: none; overscroll-behavior-y: contain;
+    touch-action: pan-y; scrollbar-width: none !important;
+}
+html[data-live-window="true"] .detached-live-danmu-notice {
+    position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%);
+    padding: 3px 10px; border: 1px solid rgb(255 255 255 / 36%); border-radius: 999px;
+    background: #25202c; color: #fff; font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1.4;
+    white-space: nowrap; cursor: pointer;
+}
+html[data-live-window="true"] .detached-live-danmu-notice:hover { background: #383041; }
+html[data-live-window="true"] :is(.detached-live-danmu-list, .detached-live-danmu-notice):focus-visible { outline: 1px solid rgb(255 255 255 / 70%); }
+html[data-live-window="true"] .detached-live-danmu-off .detached-live-danmu { visibility: hidden; }
+html[data-live-window="true"] .detached-live-danmu-toggle {
+    display: grid; place-items: center; width: 100%; height: 100%; padding: 0;
+    border: 0; background: transparent; color: inherit; cursor: pointer;
+}
+html[data-live-window="true"] .detached-live-danmu-toggle > span {
+    display: grid; place-items: center; width: 24px; height: 24px; font-size: 12px; font-weight: 700; line-height: 1;
+}
+html[data-live-window="true"] .detached-live-danmu-toggle:focus-visible { outline: 1px solid currentColor; outline-offset: -3px; }
+html[data-live-window="true"] .detached-live-danmu-row {
+    display: flex; align-items: baseline; gap: 6px; flex: none; max-width: 100%; box-sizing: border-box;
+    padding: 3px 8px; border-radius: 8px; background: rgb(10 12 18 / 72%); color: #fff;
+    font-size: 12px; line-height: 1.4;
+}
+html[data-live-window="true"] .detached-live-danmu-sender {
+    flex: 0 0 auto; max-width: min(36vw, 132px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: #f1c3ed; font-weight: 700;
+}
+html[data-live-window="true"] button.detached-live-danmu-sender {
+    padding: 0; border: 0; background: transparent; font: inherit; font-weight: 700; text-decoration: none;
+    cursor: pointer;
+}
+html[data-live-window="true"] button.detached-live-danmu-sender:focus-visible { outline: 1px solid currentColor; }
+html[data-live-window="true"] .detached-live-danmu-text {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+}
+html[data-live-window="true"] #live-danmu-composer {
+    flex: 0 0 42px; block-size: 42px; box-sizing: border-box; position: relative; padding-block: 4px; column-gap: 8px;
+}
+html[data-live-window="true"] #live-danmu-composer .live-danmu-composer-field { height: 32px; box-sizing: border-box; }
+html[data-live-window="true"] #live-danmu-composer-submit { height: 32px; min-width: 60px; padding-inline: 10px; }
+html[data-live-window="true"] #live-danmu-composer .live-danmu-composer-error {
+    position: absolute; right: 8px; bottom: calc(100% + 6px); z-index: 31;
+    max-width: calc(100% - 16px); padding: 4px 8px; border-radius: 4px; background: var(--desk-panel);
+}
+html[data-live-window="true"] #live-announcement-bar { flex: 0 0 auto; max-height: 44px; padding: 3px 12px !important; }
+html[data-live-window="true"] #live-announcement-bar .btn { min-height: 24px; }
 html[data-live-window="true"] #live-gift-container { flex: 0 0 auto; }
+html[data-live-window="true"] #live-gift-num {
+    max-width: calc(2ch + 4px); padding-inline: 2px; box-sizing: border-box; font-variant-numeric: tabular-nums;
+}
 html[data-live-window="true"] #live-gift-panel { max-height: 28vh; overflow-y: auto; }
 html[data-live-window="true"][data-platform="darwin"] body.desktop-workspace .custom-title-bar {
     padding-left: 80px; padding-right: 8px; box-sizing: border-box;

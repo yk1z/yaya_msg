@@ -1964,6 +1964,7 @@ async function downloadDanmu(event, { url, fileName, savePath }) {
 }
 
 module.exports = {
+    ffmpegConfig,
     startRecord,
     stopRecord,
     finalizeLiveRecordSession,

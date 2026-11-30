@@ -1017,24 +1017,7 @@ export function createMessageArchive({
             img.loading = 'lazy';
             img.decoding = 'async';
         });
-        try {
-            const audioRegex = /(?:音频[\s\u00A0]*[-–—][\s\u00A0]*)?(https?:\/\/[^\s<"']+\.(?:mp3|aac|m4a))/gi;
-            if (audioRegex.test(content.innerHTML)) content.innerHTML = content.innerHTML.replace(audioRegex, '<span class="temp-audio-placeholder" data-src="$1"></span>');
-            content.querySelectorAll('a, .temp-audio-placeholder').forEach(el => {
-                let src = el.tagName === 'SPAN' ? el.getAttribute('data-src') : (/\.(mp3|aac|m4a)$/i.test(el.href) ? el.href : '');
-                if (src) {
-                    const player = createCustomAudioPlayer(src);
-                    player.style.display = 'inline-flex';
-                    player.style.margin = '4px 0';
-                    if (el.tagName === 'A') el.parentNode.replaceChild(player, el);
-                    else {
-                        const parent = el.closest('a');
-                        if (parent) parent.parentNode.replaceChild(player, parent);
-                        else el.parentNode.replaceChild(player, el);
-                    }
-                }
-            });
-        } catch (e) { window.YayaRendererUtils.reportIgnoredError(e, 'src/renderer/message-archive-feature.mjs'); }
+        hydrateArchiveAudio(content);
         if (isWebRuntime) content.classList.add('message-content-clickable');
         content.onclick = (e) => {
             if (e.target.tagName === 'IMG' && !e.target.classList.contains('avatar')) {
@@ -1121,9 +1104,6 @@ export function createMessageArchive({
         }
         if (post.audioUrl) insertAudioPlayerIntoMessage(content, post.audioUrl);
         if (!isWebRuntime) {
-            for (const player of content.querySelectorAll('.audio-wrapper')) {
-                wrapMessageMediaDownload(player, player.querySelector('audio[src]')?.src, post, 'voice');
-            }
             const images = content.querySelectorAll('img.archive-message-image[src]');
             const pictures = images.length || !post.hasImg ? images
                 : content.querySelectorAll('img[src]:not(.avatar, .pocket-gift-image, .template-image-express-image)');
@@ -1134,6 +1114,12 @@ export function createMessageArchive({
             }
         }
         decorateArchiveFlipUser(content, post, header.querySelector('img')?.getAttribute('src') || '');
+        if (!isWebRuntime) {
+            for (const player of content.querySelectorAll('.audio-wrapper')) {
+                const actions = wrapMessageMediaDownload(player, player.querySelector('audio[src]')?.src, post, 'voice');
+                window.YayaRendererFeatures.voiceTranscription?.attachTo(player, actions === player ? null : actions);
+            }
+        }
         div.appendChild(header);
         div.appendChild(content);
         if (!isWebRuntime) {
@@ -1145,6 +1131,40 @@ export function createMessageArchive({
     function createMessageVideoPlayer(url, post) {
         const player = createCustomVideoPlayer(url);
         return isWebRuntime ? player : wrapMessageMediaDownload(player, url, post, 'video');
+    }
+
+    function hydrateArchiveAudio(content) {
+        if (isWebRuntime) {
+            const audioRegex = /(?:音频[\s\u00A0]*[-–—][\s\u00A0]*)?(https?:\/\/[^\s<"']+\.(?:mp3|aac|m4a))/gi;
+            if (audioRegex.test(content.innerHTML)) content.innerHTML = content.innerHTML.replace(audioRegex, '<span class="temp-audio-placeholder" data-src="$1"></span>');
+            for (const element of content.querySelectorAll('a, .temp-audio-placeholder')) {
+                const source = element.matches('span') ? element.dataset.src : (/\.(mp3|aac|m4a)$/i.test(element.href) ? element.href : '');
+                if (!source) continue;
+                const player = createCustomAudioPlayer(source);
+                player.style.display = 'inline-flex';
+                player.style.margin = '4px 0';
+                (element.closest('a') || element).replaceWith(player);
+            }
+            return;
+        }
+        const rendered = new Set();
+        const elements = [...content.querySelectorAll('audio'), ...content.querySelectorAll('a[href]')];
+        for (const element of elements) {
+            const nativePlayer = element.matches('audio');
+            const source = nativePlayer ? element.src || element.querySelector('source[src]')?.src : element.href;
+            const url = source && URL.parse(source);
+            if (!url || (!nativePlayer && !/\.(mp3|aac|m4a|amr|ogg|opus|wav|flac)$/i.test(url.pathname))) continue;
+            if (!nativePlayer && rendered.has(url.href)) {
+                const line = element.parentElement;
+                if (line.matches('div.mb-2') && line.children.length === 1 && /^(语音|音频)\s*[-–—]/.test(line.textContent.trim())) line.remove();
+                else if (line.matches('p.mb-2') && /^回答[:：]\s*https?:\/\//.test(line.textContent.trim())) element.remove();
+                continue;
+            }
+            const player = createCustomAudioPlayer(source);
+            player.style.margin = '4px 0';
+            element.replaceWith(player);
+            rendered.add(url.href);
+        }
     }
 
     function wrapMessageMediaDownload(player, url, post, type) {
@@ -2004,24 +2024,7 @@ export function createMessageArchive({
             header.innerHTML = `${post.avatarHtml}<div class="user-info-col"><div><span class="username">${escapeHtml(post.nameStr)}</span></div><span class="timestamp">${escapeHtml(post.timeStr)}</span></div>`;
             const content = document.createElement('div');
             content.innerHTML = replaceTencentEmoji(post.contentHtml);
-            try {
-                const audioRegex = /(?:音频[\s\u00A0]*[-–—][\s\u00A0]*)?(https?:\/\/[^\s<"']+\.(?:mp3|aac|m4a))/gi;
-                if (audioRegex.test(content.innerHTML)) content.innerHTML = content.innerHTML.replace(audioRegex, '<span class="temp-audio-placeholder" data-src="$1"></span>');
-                content.querySelectorAll('a, .temp-audio-placeholder').forEach(el => {
-                    let src = el.tagName === 'SPAN' ? el.getAttribute('data-src') : (/\.(mp3|aac|m4a)$/i.test(el.href) ? el.href : '');
-                    if (src) {
-                        const player = createCustomAudioPlayer(src);
-                        player.style.display = 'inline-flex';
-                        player.style.margin = '4px 0';
-                        if (el.tagName === 'A') el.parentNode.replaceChild(player, el);
-                        else {
-                            const parent = el.closest('a');
-                            if (parent) parent.parentNode.replaceChild(player, parent);
-                            else el.parentNode.replaceChild(player, el);
-                        }
-                    }
-                });
-            } catch (e) { window.YayaRendererUtils.reportIgnoredError(e, 'src/renderer/message-archive-feature.mjs'); }
+            hydrateArchiveAudio(content);
             let hasVTag = false;
             content.querySelectorAll('video').forEach(rawV => {
                 const src = rawV.src || rawV.querySelector('source')?.src;
@@ -2100,6 +2103,11 @@ export function createMessageArchive({
             }
             if (post.audioUrl) insertAudioPlayerIntoMessage(content, post.audioUrl);
             decorateArchiveFlipUser(content, post, header.querySelector('img')?.getAttribute('src') || '');
+            if (!isWebRuntime) {
+                for (const player of content.querySelectorAll('.audio-wrapper')) {
+                    window.YayaRendererFeatures.voiceTranscription?.attachTo(player);
+                }
+            }
             div.appendChild(header);
             div.appendChild(content);
             contextListContainer.appendChild(div);

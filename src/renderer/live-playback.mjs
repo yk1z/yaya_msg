@@ -55,7 +55,7 @@ export function installLivePlayback({
         fetchVODPageInternal: mediaCatalog.fetchVODPageInternal
     });
     const player = factories.createPlayerCoreFeature({
-        ...common, getArt, setArt, getNimInstance, setNimInstance, getCurrentPlayingItem, setCurrentPlayingItem,
+        ...common, getArt, setArt, getNimInstance, setNimInstance, getCurrentPlayingItem, setCurrentPlayingItem, getPlaybackViewToken,
         getSelectedLiveGiftId, setSelectedLiveGiftId, getLiveAnnouncementDismissed, setLiveAnnouncementDismissed,
         disconnectLiveDanmu, initArtLiveDanmu, loadTimelineSubtitleText, renderDanmuListUI, resetTimelinePanel,
         stopRoomRadio, syncDanmuHighlight, activateMediaPlaybackPage, parsePocketDanmu,

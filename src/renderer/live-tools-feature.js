@@ -25,7 +25,7 @@
         let currentRecordTaskId = null;
         let currentRecordStartedAt = null;
         let currentRecordFileName = '';
-        let clipTaskPreparing = false;
+        let pendingClipRequest = null;
         let liveUiRevision = 0;
         const liveRankRequests = new Map();
         const liveAnnouncementRequests = new Map();
@@ -514,6 +514,7 @@
         }
 
         function resetClipTool() {
+            pendingClipRequest = null;
             clipStartTime = null;
             clipEndTime = null;
             currentRecordTaskId = null;
@@ -1460,23 +1461,32 @@
         async function executeClip() {
             const art = getCurrentArt();
             const currentPlayingItem = typeof getCurrentPlayingItem === 'function' ? getCurrentPlayingItem() : null;
-            if (!art || clipStartTime === null || clipEndTime === null) return;
+            const startTime = clipStartTime;
+            const endTime = clipEndTime;
+            if (!art || startTime === null || endTime === null) return;
 
-            if (clipTaskPreparing) {
+            if (pendingClipRequest) {
                 if (art.notice) art.notice.show = '正在准备上一个切片任务';
                 return;
             }
 
-            const duration = clipEndTime - clipStartTime;
+            const duration = endTime - startTime;
             if (duration <= 0.5) {
                 if (art.notice) art.notice.show = '片段太短';
                 return;
             }
 
-            clipTaskPreparing = true;
+            const request = {};
+            const isCurrent = captureLiveUiContext();
+            pendingClipRequest = request;
             if (art.notice) art.notice.show = '正在获取最新视频地址...';
-            const clipUrl = await resolveFreshClipUrl(currentPlayingItem, art.option.url);
-            clipTaskPreparing = false;
+            let clipUrl;
+            try {
+                clipUrl = await resolveFreshClipUrl(currentPlayingItem, art.option.url);
+                if (pendingClipRequest !== request || !isCurrent() || getCurrentArt() !== art) return;
+            } finally {
+                if (pendingClipRequest === request) pendingClipRequest = null;
+            }
 
             if (!clipUrl) {
                 if (art.notice) art.notice.show = '无法获取视频地址，请重新打开回放';
@@ -1496,8 +1506,8 @@
                 const sec = ts % 60;
                 return h > 0 ? `${pad(h)}.${pad(m)}.${pad(sec)}` : `${pad(m)}.${pad(sec)}`;
             };
-            const startStrFile = formatRelativeTime(clipStartTime);
-            const endStrFile = formatRelativeTime(clipEndTime);
+            const startStrFile = formatRelativeTime(startTime);
+            const endStrFile = formatRelativeTime(endTime);
             const formatRelativeTimeUI = (seconds) => {
                 const ts = Math.floor(seconds);
                 const m = Math.floor(ts / 60);
@@ -1506,7 +1516,7 @@
             };
 
             const fileName = `回放切片_【${nickname}】${streamStartDateStr}_${startStrFile}~${endStrFile}`;
-            const displayName = `回放切片_【${nickname}】${streamStartDateStr}_${formatRelativeTimeUI(clipStartTime)}~${formatRelativeTimeUI(clipEndTime)}`;
+            const displayName = `回放切片_【${nickname}】${streamStartDateStr}_${formatRelativeTimeUI(startTime)}~${formatRelativeTimeUI(endTime)}`;
             const taskId = `clip_${Date.now()}`;
             const downloadList = document.getElementById('downloadList');
 
@@ -1534,7 +1544,7 @@
             ipcRenderer.send('clip-vod', {
                 url: clipUrl,
                 fileName,
-                startTime: clipStartTime,
+                startTime,
                 duration,
                 taskId,
                 savePath: customSavePath

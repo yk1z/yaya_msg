@@ -94,6 +94,7 @@ async function openLiveWindow(payload = {}) {
 
 async function openDetachedWindow(context, key, { position } = {}) {
     const isLive = context.kind === 'live';
+    const isLivePlayback = isLive && !context.mode.endsWith('vod');
     const existing = roomWindows.get(key);
     if (existing && !existing.isDestroyed()) {
         if (existing.isMinimized()) existing.restore();
@@ -126,7 +127,7 @@ async function openDetachedWindow(context, key, { position } = {}) {
         backgroundColor,
         title: context.ownerName ? `${context.ownerName} - 牙牙消息` : '牙牙消息',
         width: isLive ? 400 : 900,
-        height: isLive ? 800 : 760,
+        height: isLivePlayback ? 744 : isLive ? 800 : 760,
         minWidth: isLive ? 320 : 640,
         minHeight: 520,
         ...placement,

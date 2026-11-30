@@ -337,14 +337,9 @@ export function createMemberPhotosFeature(deps) {
         const audioPlayer = createCustomAudioPlayer(safeUrl);
         mediaContainer.style.flexDirection = 'column';
         mediaContainer.style.background = 'linear-gradient(145deg, var(--input-bg) 0%, rgba(155, 106, 156, 0.06) 100%)';
-        mediaContainer.innerHTML = `
-            <div style="width: 64px; height: 64px; border-radius: 50%; background: linear-gradient(135deg, var(--primary) 0%, #d49bc6 100%); box-shadow: 0 6px 16px rgba(155, 106, 156, 0.35); display: flex; align-items: center; justify-content: center; margin-bottom: 18px; user-select: none;">
-                <svg viewBox="0 0 24 24" width="30" height="30" stroke="#ffffff" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="12" y1="18" x2="12" y2="6"></line><line x1="8" y1="14" x2="8" y2="10"></line><line x1="16" y1="16" x2="16" y2="8"></line><line x1="4" y1="13" x2="4" y2="11"></line><line x1="20" y1="15" x2="20" y2="9"></line>
-                </svg>
-            </div>
-        `;
         mediaContainer.appendChild(audioPlayer);
+        mediaContainer.classList.add('album-audio-media');
+        window.YayaRendererFeatures.voiceTranscription?.attachTo(audioPlayer);
     }
 
     function renderVideoPhoto(mediaContainer, safeUrl, picPath) {

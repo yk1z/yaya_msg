@@ -3709,7 +3709,9 @@
                 const src = el.getAttribute('data-src');
                 if (src) {
                     if (type === 'audio' && typeof createCustomAudioPlayer === 'function') {
-                        el.appendChild(createCustomAudioPlayer(src));
+                        const player = createCustomAudioPlayer(src);
+                        el.appendChild(player);
+                        window.YayaRendererFeatures.voiceTranscription?.attachTo(player);
                     } else if (type === 'video' && typeof createCustomVideoPlayer === 'function') {
                         el.appendChild(createCustomVideoPlayer(src));
                     }
@@ -4546,7 +4548,7 @@
                                     if (ansObj && ansObj.url) {
                                         let mediaUrl = ansObj.url.startsWith('http') ? ansObj.url : `https://mp4.48.cn${ansObj.url.startsWith('/') ? '' : '/'}${ansObj.url}`;
                                         const mType = (msgType.includes('AUDIO') || jsonType.includes('AUDIO')) ? 'audio' : 'video';
-                                        ansHtml = `<div class="preview-media-placeholder" data-type="${mType}" data-src="${mediaUrl}"></div>`;
+                                        ansHtml = `<div class="preview-media-placeholder" data-type="${mType}" data-src="${escapeFollowedHtml(mediaUrl)}"></div>`;
                                     }
                                 } catch (e) { window.YayaRendererUtils.reportIgnoredError(e, 'src/renderer/followed-chat-feature.js'); }
                             }
@@ -4658,7 +4660,7 @@
                             const rName = safeStr(info.replyName || '未知用户');
                             const rText = safeStr(info.replyText || '');
                             txt = '';
-                            extraHtml = `<div class="preview-media-placeholder" data-type="audio" data-src="${voiceUrl}" style="margin: 0 0 12px 0;"></div>
+                            extraHtml = `<div class="preview-media-placeholder" data-type="audio" data-src="${escapeFollowedHtml(voiceUrl)}" style="margin: 0 0 12px 0;"></div>
                                     <div style="background: var(--blockquote-bg); padding: 8px 12px; border-radius: 6px; border-left: 3px solid var(--border); margin: 0 0 8px 0; color: var(--text-sub); font-size: 13px; line-height: 1.5;">
                                         ${rName}：${rText}
                                     </div>`;
