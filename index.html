@@ -8,21 +8,6 @@
     <meta http-equiv="Content-Security-Policy"
         content="default-src 'self' file: https: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' file: https: data: blob:; media-src 'self' file: https: http: data: blob:; connect-src 'self' file: https: http: ws: wss: data: blob:; font-src 'self' data:;">
     <title>牙牙消息</title>
-    <style>
-        #web-vod-startup { display: none; }
-        html[data-vod-startup] #web-vod-startup {
-            position: fixed;
-            inset: 0;
-            z-index: 4;
-            display: grid;
-            place-items: center;
-            box-sizing: border-box;
-            padding: 24px;
-            color: var(--text-sub, #a4a4ad);
-            font-size: 14px;
-            pointer-events: none;
-        }
-    </style>
     <script>
         if (/^https?:$/.test(location.protocol) && /^\/vod\/?$/.test(location.pathname)) {
             document.documentElement.dataset.vodStartup = '';
@@ -51,7 +36,6 @@
 </head>
 
 <body class="topbar-page-title-enabled">
-    <div id="web-vod-startup" role="status">正在加载回放…</div>
     <img id="web-background-layer" class="web-background-layer"
         src="https://data.gnz.hk/assets/default-background.jpg?v=20260829" alt="" aria-hidden="true"
         style="display: none;"
@@ -110,6 +94,10 @@
             </div>
         </div>
     </div>
+    <main id="web-desktop-launch" hidden
+        style="position: fixed; inset: 0; z-index: 10000; place-content: center; padding: 24px; background: var(--bg, #161b22);">
+        <a class="btn btn-secondary" href="yayamsg://room" style="text-decoration: none;">打开桌面端</a>
+    </main>
     <div class="app-container">
         <aside class="sidebar app-sidebar-disabled home-hidden">
             <h2 id="sidebar-title" onclick="triggerEasterEgg()"
@@ -1313,37 +1301,7 @@
                 </div>
             </div>
 
-            <div id="view-melee-rank"
-                style="height: 100%; overflow-y: auto; display: none; padding: 20px 40px; box-sizing: border-box;">
-                <div class="list-container melee-rank-page">
-                    <div class="page-header" style="margin-bottom:0;">
-                        <div>
-                            <h2 class="page-title">鸡腿榜</h2>
-                        </div>
-                    </div>
-                    <div class="melee-rank-panel">
-                        <div class="melee-rank-toolbar member-search-toolbar">
-                            <div class="search-wrapper melee-rank-search-wrap">
-                                <input type="hidden" id="melee-rank-member-id">
-                                <input type="text" id="melee-rank-member-input" class="input-control"
-                                    placeholder="请输入成员名" aria-label="成员名" oninput="handleMeleeRankMemberInput(this.value)"
-                                    onfocus="handleMeleeRankMemberInput(this.value)">
-                                <div id="melee-rank-suggestions" class="suggestion-box melee-rank-suggestions"></div>
-                            </div>
-                            <div class="melee-rank-actions member-search-actions">
-                                <button class="btn btn-primary" id="btn-query-melee-rank"
-                                    onclick="queryMeleeRankCurrentMode()">查询</button>
-                                <button class="btn btn-secondary melee-rank-mode-btn active" id="btn-query-person-melee-rank"
-                                    onclick="toggleMeleeRankMode()">成员榜</button>
-                            </div>
-                        </div>
-                        <div class="melee-rank-meta" id="melee-rank-meta"></div>
-                    </div>
-                    <div class="melee-rank-results-shell" id="melee-rank-result">
-                        <div class="empty-state">请选择成员后查询</div>
-                    </div>
-                </div>
-            </div>
+            <div id="view-melee-rank" aria-label="鸡腿榜" style="height: 100%; display: none;"></div>
 
             <div id="view-official-site-music" class="main-content"
                 style="height: 100%; display: none; flex-direction: column; padding: 20px 0 0 0; box-sizing: border-box; background: transparent;">
@@ -3506,40 +3464,6 @@
         </svg>
     </button>
 
-    <div id="global-announcement-modal" class="announcement-modal" onclick="if(event.target===this) closeAnnouncement()">
-        <div id="announcement-box" class="announcement-box">
-            <div class="announcement-header">
-                <div class="announcement-header-copy">
-                    <div id="notice-header-text" class="announcement-header-text">
-                        说点什么
-                    </div>
-                </div>
-            </div>
-
-            <div class="announcement-body yklz-scroll">
-                <div id="notice-title" class="announcement-title">
-                    公告
-                </div>
-
-                <div id="notice-img-container" class="announcement-image-container">
-                    <img id="notice-image" src="" alt="Notice" class="announcement-image">
-                    <span id="notice-img-placeholder" class="announcement-image-placeholder"></span>
-                </div>
-
-                <div id="notice-full-text" class="announcement-text">
-                </div>
-            </div>
-
-            <div class="announcement-footer">
-                <button id="notice-detail-btn" class="yklz-btn announcement-btn-secondary" style="display: none;">
-                    查看详情
-                </button>
-                <button class="yklz-btn announcement-btn-primary" onclick="closeAnnouncement()">
-                    我知道了
-                </button>
-            </div>
-        </div>
-    </div>
     <div id="pocket-sigua-login-modal" class="modal-overlay pocket-registration-overlay">
         <section class="modal-content pocket-registration-dialog" role="dialog" aria-modal="true" aria-labelledby="sigua-login-title">
             <div class="modal-header"><strong id="sigua-login-title">丝瓜账号登录</strong><button type="button" class="btn btn-secondary" data-close-sigua-login aria-label="关闭">×</button></div>

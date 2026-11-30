@@ -1,3 +1,20 @@
+const BROWSER_FORBIDDEN_HEADERS = new Set(['host', 'user-agent', 'accept-language', 'origin', 'referer', 'cookie']);
+
+function isBrowserFetchRuntime() {
+    return typeof window !== 'undefined' && typeof document !== 'undefined';
+}
+
+function buildGetFetchInit(headers) {
+    const signal = AbortSignal.timeout(15000);
+    if (!isBrowserFetchRuntime()) return { headers, signal };
+    const cleanHeaders = {};
+    for (const [key, value] of Object.entries(headers || {})) {
+        if (value == null || BROWSER_FORBIDDEN_HEADERS.has(key.toLowerCase())) continue;
+        cleanHeaders[key] = value;
+    }
+    return { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', headers: cleanHeaders, signal };
+}
+
 export function createNetfaceMethods({ postJson, createHeaders, apiError, onDiagnostic }) {
     const base = 'https://pocketapi.48.cn/netface/api/v1/';
     let sequence = 0;
@@ -17,21 +34,41 @@ export function createNetfaceMethods({ postJson, createHeaders, apiError, onDiag
         diagnostic('http-request', { ...details, request: { headers, body } });
         try {
             let response;
+            let serverTime;
             if (method === 'GET') {
-                const res = await fetch(base + path, { headers, signal: AbortSignal.timeout(15000) });
+                const res = await fetch(base + path, buildGetFetchInit(headers));
                 if (typeof res.text === 'function') {
                     const text = await res.text();
                     diagnostic('http-raw-response', { ...details, status: res.status,
                         headers: res.headers?.entries ? Object.fromEntries(res.headers.entries()) : undefined, responseText: text });
                     response = { status: res.status, data: JSON.parse(text) };
                 } else response = { status: res.status, data: await res.json() };
+                if (isBrowserFetchRuntime() && (res.status === 403 || res.status === 405 || res.status === 429 || res.status >= 500)) {
+                    const httpError = new Error(`HTTP ${res.status}`);
+                    httpError.httpStatus = res.status;
+                    throw httpError;
+                }
             } else {
                 response = await postJson(base + path, body, headers, { largeNumbers: true, timeoutMs: 15000,
-                    onResponse: raw => diagnostic('http-raw-response', { ...details, ...raw }) });
+                    onResponse: raw => {
+                        diagnostic('http-raw-response', { ...details, ...raw });
+                        if ((path === 'user/reservation/info' || path === 'user/tp/balance') && Number(raw.headers?.age ?? 0) === 0) {
+                            const time = Date.parse(raw.headers?.date || '');
+                            if (Number.isSafeInteger(time) && time > 0) serverTime = time;
+                        }
+                    } });
             }
             diagnostic('http-response', { ...details, response, elapsedMilliseconds: Date.now() - started });
-            if (response.status === 200 && response.data?.status === 200) return { success: true, content: response.data.content };
-            return apiError(response, '云握手请求失败');
+            if (response.status === 200 && response.data?.status === 200) {
+                return { success: true, content: response.data.content, ...(serverTime ? { serverTime } : {}) };
+            }
+            const failure = apiError(response, '云握手请求失败');
+            if (path === 'user/reservation' && response.status === 200 && response.data?.status != null
+                && Number.isInteger(Number(response.data.status)) && Number(response.data.status) !== 200) {
+                const notOpen = /^(?:(?:当前|该场次|本场|云握手)?(?:预约|预约时间|预约通道|场次)?(?:尚未|暂未|还未|还没|未)(?:开放(?:预约)?|开始(?:预约)?|到预约时间)|(?:还)?未到预约时间|预约时间未到)(?:[，,。！!\s]|$)/.test(failure.msg);
+                if (notOpen) return { ...failure, code: 'NETFACE_RESERVATION_NOT_OPEN' };
+            }
+            return failure;
         } catch (error) {
             diagnostic('http-error', { ...details, error, elapsedMilliseconds: Date.now() - started });
             throw error;

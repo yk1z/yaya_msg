@@ -91,6 +91,11 @@ function getBuildVersion() {
         'src/renderer',
         'src/web',
         'src/common/pocket-pa-format.js',
+        'src/common/pocket-runtime.mjs',
+        'src/common/pocket-channel-config.js',
+        'src/common/pocket-client-context.mjs',
+        'src/common/pocket-client-profile.js',
+        'src/common/netface-api.mjs',
         'src/common/sender-profile.js'
     ].flatMap(file => collectFiles(file)).sort().forEach((filePath) => {
         hash.update(path.relative(projectRoot, filePath));
@@ -256,7 +261,12 @@ function configureWebDocumentBase(indexHtml) {
 function configureSolidWebBackground(indexHtml) {
     const defaultBackgroundSource = ' src="https://data.gnz.hk/assets/default-background.jpg?v=20260829"';
     const rendererThemeTag = '    <script src="./src/renderer/theme-init.js?v=__YAYA_BUILD_VERSION__"></script>';
-    const webThemeTag = '    <script src="./src/web/solid-background.js?v=__YAYA_BUILD_VERSION__"></script>';
+    const webThemeTag = [
+        '    <link rel="stylesheet" href="./src/web/theme-topbar.css?v=__YAYA_BUILD_VERSION__">',
+        '    <link rel="stylesheet" href="./src/web/pocket-account-topbar.css?v=__YAYA_BUILD_VERSION__">',
+        '    <script src="./src/web/theme-sync.js?v=__YAYA_BUILD_VERSION__"></script>',
+        '    <script src="./src/web/solid-background.js?v=__YAYA_BUILD_VERSION__"></script>',
+    ].join('\n');
     if (!indexHtml.includes(defaultBackgroundSource) || !indexHtml.includes(rendererThemeTag)) {
         throw new Error('Web background bootstrap anchors not found');
     }
@@ -286,6 +296,7 @@ function configureEarlyWebLocale(indexHtml) {
     const bootstrap = `    <title></title>
     <script>
         (() => {
+            window.YayaWebMultilingualEnabled = false;
             window.YayaLocaleAssets = ${JSON.stringify(localeAssets)};
             const normalizeLocale = (value) => {
                 const locale = String(value || '').trim().replace('_', '-');
@@ -304,11 +315,10 @@ function configureEarlyWebLocale(indexHtml) {
                 storedLocale = normalizeLocale(window.localStorage.getItem('yaya_web_locale_v1'));
             } catch (_) {
             }
-            const locale = urlLocale
-                || storedLocale
-                || normalizeLocale(document.documentElement.dataset.geoLocale)
-                || normalizeLocale(navigator.languages?.[0] || navigator.language)
-                || 'zh-CN';
+            const locale = window.YayaWebMultilingualEnabled
+                ? urlLocale || storedLocale || normalizeLocale(document.documentElement.dataset.geoLocale)
+                    || normalizeLocale(navigator.languages?.[0] || navigator.language) || 'zh-CN'
+                : 'zh-CN';
             const titles = {
                 'zh-CN': '牙牙消息',
                 'zh-HK': '牙牙消息',
@@ -353,7 +363,7 @@ function configureWebLocalePacks(indexHtml) {
 function configureDeferredWebScripts(indexHtml) {
     return indexHtml.replace(/<script\b([^>]*\bsrc="([^"]+)"[^>]*)>/g, (tag, attributes, source) => {
         if (/(?:\b(?:defer|async)(?:\s|=|$)|\btype\s*=)/.test(attributes)
-            || source.includes('/solid-background.js')) return tag;
+            || source.includes('/solid-background.js') || source.includes('/theme-sync.js')) return tag;
         return `<script defer${attributes}>`;
     }).replace("const platform = (window.desktop && window.desktop.platform) || '';",
         "const platform = (window.desktop && window.desktop.platform) || document.documentElement.dataset.platform || '';"
@@ -447,16 +457,38 @@ function configureWebDesktopDownload(indexHtml) {
     return indexHtml.replace(pattern, (_, prefix) => prefix + href);
 }
 
+async function buildBrowserShim(targetDir = outputDir) {
+    const entry = path.join(projectRoot, 'src', 'web', 'browser-shim-entry.mjs');
+    const asyncHooksShim = path.join(projectRoot, 'src', 'web', 'async-hooks-shim.mjs');
+    await esbuild.build({
+        entryPoints: [entry],
+        outfile: path.join(targetDir, 'src', 'web', 'browser-shim.js'),
+        bundle: true,
+        format: 'iife',
+        platform: 'browser',
+        target: ['es2020'],
+        minifySyntax: true,
+        minifyWhitespace: true,
+        legalComments: 'none',
+        alias: {
+            'node:async_hooks': asyncHooksShim
+        },
+        logLevel: 'silent'
+    });
+}
+
 async function buildWebAssets() {
     await buildDesktopRuntime();
     fs.rmSync(outputDir, { recursive: true, force: true });
     fs.mkdirSync(outputDir, { recursive: true });
     ['index.html', 'style.css', 'web-icon.png', '_headers']
         .forEach((relativePath) => copyFile(relativePath));
+    copyFile('src/web/gift-week/index.html', 'gift-week/index.html');
     copyFile('web-icon.png', 'icon.png');
     copyDir('src/renderer', file => !file.endsWith('.mjs') && file !== 'src/renderer/vendor/renderer-entry.js'
+        && file !== 'src/renderer/desktop-announcement.html'
         && (!file.endsWith('.js') || /^src\/renderer\/(?:vendor|database)\//.test(file)));
-    copyDir('src/web');
+    copyDir('src/web', file => !/(?:browser-shim-entry|pocket-direct-client|async-hooks-shim)\.mjs$/.test(file));
     copyFile('src/common/gift-pricing.js');
     copyFile('src/common/gift-prices.snapshot.js');
     copyFile('src/common/message-room-filter.js');
@@ -480,13 +512,16 @@ async function buildWebAssets() {
     const copiedAssets = ['style.css', 'src/web', 'src/renderer']
         .flatMap(file => collectFiles(file, outputDir))
         .map(file => path.relative(outputDir, file).replaceAll(path.sep, '/'));
-    await optimizeWebTextAssets(copiedAssets);
+    await optimizeWebTextAssets(copiedAssets.filter(file => file !== 'src/web/browser-shim.js'));
+    await buildBrowserShim(outputDir);
     buildRendererEntry(outputDir, { web: true });
 
     const buildVersion = getBuildVersion();
     const onlineAssetDir = path.join(outputDir, 'src', 'web');
     const onlineCssPath = path.join(onlineAssetDir, 'online.css');
     const presenceScriptPath = path.join(onlineAssetDir, 'presence-feature.js');
+    const ipBlockCssPath = path.join(onlineAssetDir, 'ip-block.css');
+    const ipBlockScriptPath = path.join(onlineAssetDir, 'ip-block.js');
     if (fs.existsSync(onlineCssPath)) {
         fs.copyFileSync(onlineCssPath, path.join(onlineAssetDir, `online.${buildVersion}.css`));
     }
@@ -495,6 +530,18 @@ async function buildWebAssets() {
             presenceScriptPath,
             path.join(onlineAssetDir, `presence-feature.${buildVersion}.js`)
         );
+    }
+    if (fs.existsSync(ipBlockCssPath)) {
+        fs.copyFileSync(ipBlockCssPath, path.join(onlineAssetDir, `ip-block.${buildVersion}.css`));
+    }
+    if (fs.existsSync(ipBlockScriptPath)) {
+        fs.copyFileSync(ipBlockScriptPath, path.join(onlineAssetDir, `ip-block.${buildVersion}.js`));
+    }
+    for (const extension of ['css', 'js']) {
+        const accountAdminAsset = path.join(onlineAssetDir, `account-admin.${extension}`);
+        if (fs.existsSync(accountAdminAsset)) {
+            fs.copyFileSync(accountAdminAsset, path.join(onlineAssetDir, `account-admin.${buildVersion}.${extension}`));
+        }
     }
     const indexPath = path.join(outputDir, 'index.html');
     let indexHtml = fs.readFileSync(indexPath, 'utf8');
@@ -551,6 +598,12 @@ async function buildWebAssets() {
             onlineHtml,
             'utf8'
         );
+    }
+    const ipBlockPagePath = path.join(outputDir, 'src', 'web', 'ip-block-page.txt');
+    if (fs.existsSync(ipBlockPagePath)) {
+        const ipBlockHtml = fs.readFileSync(ipBlockPagePath, 'utf8')
+            .replaceAll('__YAYA_BUILD_VERSION__', buildVersion);
+        fs.writeFileSync(ipBlockPagePath, ipBlockHtml, 'utf8');
     }
     precompressWebAssets();
     console.log(`Web assets built with esbuild (${buildVersion}) at ${outputDir}`);

@@ -1,3 +1,5 @@
+import './announcement-feature.js';
+import './melee-rank-feature.js';
 import './yk1z-home-feature.js';
 import './room-radio-feature.js';
 import './desktop-live-gift-animation.js';

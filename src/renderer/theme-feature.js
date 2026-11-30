@@ -3,8 +3,10 @@
 
     window.YayaRendererFeatures.createThemeFeature = function createThemeFeature() {
         function readThemeSetting() {
+            const sharedTheme = window.YayaWebTheme?.read();
+            if (sharedTheme) return sharedTheme;
             if (typeof window.readStoredStringSetting === 'function') {
-                return window.readStoredStringSetting('theme', 'light');
+                return window.readStoredStringSetting('theme', window.YayaWebTheme?.system() || 'light');
             }
             const settingsApi = window.desktop && window.desktop.appSettings ? window.desktop.appSettings : null;
             if (settingsApi && typeof settingsApi.getSettingValueSync === 'function') {
@@ -49,6 +51,7 @@
             const next = current === 'dark' ? 'light' : 'dark';
             document.documentElement.setAttribute('data-theme', next);
             writeThemeSetting(next);
+            window.YayaWebTheme?.write(next);
             if (typeof window.__applyYayaThemeBootStyle === 'function') {
                 window.__applyYayaThemeBootStyle(next);
             }

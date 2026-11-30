@@ -1,6 +1,6 @@
 {
   "name": "yaya_msg",
-  "version": "3.4.1",
+  "version": "3.5.0",
   "description": "牙牙消息",
   "homepage": "https://github.com/yk1z/yaya_msg",
   "main": "main.js",
@@ -59,6 +59,7 @@
     "postcss": "8.5.33",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "semver": "7.8.5",
     "tailwindcss": "4.3.5",
     "wrangler": "^4.162.0"
   },

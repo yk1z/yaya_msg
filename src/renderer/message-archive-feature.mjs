@@ -1,3 +1,14 @@
+import { downloadMediaFileIconMode } from './media-download-feature.mjs';
+
+const messageDownloadIcon = `<svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 3v12m-5-5 5 5 5-5M3 16v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>
+</svg>`;
+const messageMediaTypes = {
+    voice: { name: '语音', extensions: /\.(mp3|m4a|aac|wav|amr|ogg|opus|flac|webm)$/i, fallback: 'mp3', downloadType: 'voice' },
+    video: { name: '视频', extensions: /\.(mp4|mov|webm)$/i, fallback: 'mp4', downloadType: 'message-video' },
+    image: { name: '图片', extensions: /\.(png|jpe?g|gif|webp|bmp|avif)$/i, fallback: 'jpg', downloadType: 'message-image' }
+};
+
 export function createMessageArchive({
     ipcRenderer, isWebRuntime, getView, showShield, hideShield, showToast,
     readStoredStringSetting, writeStoredStringSetting, readRuntimeCacheValue,
@@ -19,6 +30,8 @@ export function createMessageArchive({
     const messageDateToInput = document.getElementById('message-date-to');
     const contextModal = document.getElementById('contextModal');
     const contextListContainer = document.getElementById('contextListContainer');
+    const messageFavoritesKey = 'yaya_message_archive_favorites';
+    let messageContextMenu = null;
     let allPosts = [];
     let allMemberOptions = [];
     let currentFilteredPosts = [];
@@ -30,6 +43,9 @@ export function createMessageArchive({
     let webMessageQueryToken = 0;
     let pagedMessageMatchedCount = 0;
     let pagedMessageCursors = new Map([[1, null]]);
+    let previousMessageCursor = null;
+    let locatedMessageId = null;
+    let locatedMessageTimer = null;
     let pagedMessageLoadingMore = false;
     let pagedAnalysisPosts = null;
     let pagedAnalysisRequest = null;
@@ -50,6 +66,7 @@ export function createMessageArchive({
     let isRenderingBatch = false;
     let batchRenderScheduled = false;
     let messageRenderToken = 0;
+    let searchTimeout = null;
     let currentSortOrder = readStoredStringSetting('msg_sort_order', 'desc');
     function toggleSortOrder() {
         const btn = document.getElementById('sortBtn');
@@ -119,6 +136,9 @@ export function createMessageArchive({
     }
 
     function resetMessageRenderState() {
+        clearTimeout(locatedMessageTimer);
+        locatedMessageTimer = null;
+        locatedMessageId = null;
         messageRenderToken += 1;
         renderedCount = 0;
         isRenderingBatch = false;
@@ -155,7 +175,8 @@ export function createMessageArchive({
             })));
         });
         posts.sort((a, b) => {
-            const difference = getMessagePostTimeMs(a) - getMessagePostTimeMs(b);
+            const difference = getMessagePostTimeMs(a) - getMessagePostTimeMs(b)
+                || (!isWebRuntime ? Number(a.indexId) - Number(b.indexId) : 0);
             return sortOrder === 'desc' ? -difference : difference;
         });
         posts.forEach((post, index) => {
@@ -180,6 +201,11 @@ export function createMessageArchive({
     }
 
     async function applyWebMessageFilters(options = {}) {
+        if (filterType === 'favorites') {
+            if (!options.append) renderFavoriteMessages();
+            return;
+        }
+        closeMessageContextMenu();
         const store = getActiveMessageStore();
         if (!store || typeof store.queryPage !== 'function') return;
         const append = options.append === true;
@@ -187,6 +213,8 @@ export function createMessageArchive({
         if (options.resetPage) {
             webMessagePage = 1;
             pagedMessageCursors = new Map([[1, null]]);
+            previousMessageCursor = null;
+            locatedMessageId = null;
         }
         const requestedPage = append ? webMessagePage + 1 : webMessagePage;
         const queryToken = append ? webMessageQueryToken : ++webMessageQueryToken;
@@ -306,18 +334,18 @@ export function createMessageArchive({
             if (sortBtn) sortBtn.innerText = window.YayaRendererUtils.t(currentSortOrder === 'asc' ? '当前：最早在前' : '当前：最新在前');
             const searchInput = document.getElementById('searchInput');
             if (searchInput) searchInput.disabled = false;
-            if (analysisBtn) analysisBtn.disabled = false;
-            if (dateBtn) dateBtn.disabled = false;
-            const giftAnalysisBtn = document.getElementById('giftAnalysisBtn');
-            const speechAnalysisBtn = document.getElementById('speechAnalysisBtn');
-            if (giftAnalysisBtn) giftAnalysisBtn.disabled = false;
-            if (speechAnalysisBtn) speechAnalysisBtn.disabled = false;
+            syncMessageAnalysisButtons();
             const dateTrigger = document.querySelector('#message-date-wrapper .flip-date-trigger');
             if (dateTrigger) dateTrigger.disabled = false;
             webMessagePage = 1;
             await applyWebMessageFilters({ resetPage: true });
         } catch (error) {
             console.error('读取浏览器消息索引失败:', error);
+            if (filterType === 'favorites') {
+                setMessageIndexLoadingState(false);
+                renderFavoriteMessages();
+                return;
+            }
             allPosts = [];
             currentFilteredPosts = [];
             setMessageIndexLoadingState(false);
@@ -381,7 +409,9 @@ export function createMessageArchive({
         messageAnalysisDrilldown = kind === 'gift' || kind === 'interaction' ? kind : '';
         filterType = 'all';
         document.querySelectorAll('.filter-chip').forEach(element => element.classList.remove('active'));
+        document.getElementById('filter-favorites')?.setAttribute('aria-pressed', 'false');
         document.getElementById('filter-all')?.classList.add('active');
+        syncMessageAnalysisButtons();
 
         if (kind === 'interaction') {
             const names = Array.isArray(payload.names) ? payload.names.map(String).filter(Boolean) : [];
@@ -676,7 +706,10 @@ export function createMessageArchive({
             const timeStr = timeEl ? timeEl.innerText.trim() : '';
             const originalRowHtml = row.innerHTML;
             const cleanRow = row.cloneNode(true);
-            cleanRow.querySelectorAll('.template-media').forEach(el => el.classList.remove('template-media'));
+            cleanRow.querySelectorAll('.template-media').forEach(el => {
+                if (!isWebRuntime && el.tagName === 'IMG') el.classList.add('archive-message-image');
+                el.classList.remove('template-media');
+            });
             cleanRow.querySelectorAll('audio').forEach(el => el.remove());
             if (cleanRow.querySelector('time')) cleanRow.querySelector('time').remove();
             if (cleanRow.querySelector('div.mb-2')) cleanRow.querySelector('div.mb-2').remove();
@@ -876,6 +909,9 @@ export function createMessageArchive({
     function createMessageListRow(post) {
         const div = document.createElement('div');
         div.className = 'Box-row';
+        if (locatedMessageId !== null && String(post.indexId) === String(locatedMessageId)) {
+            div.classList.add('context-highlight');
+        }
         div.style.position = 'relative';
         div.style.contentVisibility = 'auto';
         div.style.containIntrinsicSize = '280px';
@@ -999,24 +1035,25 @@ export function createMessageArchive({
                 }
             });
         } catch (e) { window.YayaRendererUtils.reportIgnoredError(e, 'src/renderer/message-archive-feature.mjs'); }
-        content.classList.add('message-content-clickable');
+        if (isWebRuntime) content.classList.add('message-content-clickable');
         content.onclick = (e) => {
             if (e.target.tagName === 'IMG' && !e.target.classList.contains('avatar')) {
+                if (!isWebRuntime) e.preventDefault();
                 openImageModal(e.target.src);
                 return;
             }
-            if (e.target.tagName === 'VIDEO' || e.target.closest('.audio-wrapper') || e.target.closest('.video-wrapper') || e.target.closest('.vod-card-row') || e.target.tagName === 'BUTTON') return;
-            openContextModal(post.originalIndex);
+            if (!isWebRuntime || e.target.tagName === 'VIDEO' || e.target.closest('.audio-wrapper') || e.target.closest('.video-wrapper') || e.target.closest('.vod-card-row') || e.target.tagName === 'BUTTON') return;
+            openMessageContext(post);
         };
         let hasVideoTag = false;
         content.querySelectorAll('video').forEach(rawVideo => {
             const src = rawVideo.src || rawVideo.querySelector('source')?.src;
             if (src) {
-                rawVideo.parentNode.replaceChild(createCustomVideoPlayer(src), rawVideo);
+                rawVideo.replaceWith(createMessageVideoPlayer(src, post));
                 hasVideoTag = true;
             }
         });
-        if (post.videoUrl && !hasVideoTag) content.appendChild(createCustomVideoPlayer(post.videoUrl));
+        if (post.videoUrl && !hasVideoTag) content.appendChild(createMessageVideoPlayer(post.videoUrl, post));
         if (post.liveId) {
             const card = document.createElement('div');
             card.className = 'vod-card-row';
@@ -1083,10 +1120,60 @@ export function createMessageArchive({
             content.appendChild(card);
         }
         if (post.audioUrl) insertAudioPlayerIntoMessage(content, post.audioUrl);
+        if (!isWebRuntime) {
+            for (const player of content.querySelectorAll('.audio-wrapper')) {
+                wrapMessageMediaDownload(player, player.querySelector('audio[src]')?.src, post, 'voice');
+            }
+            const images = content.querySelectorAll('img.archive-message-image[src]');
+            const pictures = images.length || !post.hasImg ? images
+                : content.querySelectorAll('img[src]:not(.avatar, .pocket-gift-image, .template-image-express-image)');
+            for (const image of pictures) {
+                const link = image.parentElement;
+                const target = link.matches('a') && link.children.length === 1 ? link : image;
+                wrapMessageMediaDownload(target, image.src, post, 'image');
+            }
+        }
         decorateArchiveFlipUser(content, post, header.querySelector('img')?.getAttribute('src') || '');
         div.appendChild(header);
         div.appendChild(content);
+        if (!isWebRuntime) {
+            div.addEventListener('contextmenu', event => showMessageContextMenu(event, post));
+        }
         return div;
+    }
+
+    function createMessageVideoPlayer(url, post) {
+        const player = createCustomVideoPlayer(url);
+        return isWebRuntime ? player : wrapMessageMediaDownload(player, url, post, 'video');
+    }
+
+    function wrapMessageMediaDownload(player, url, post, type) {
+        if (!url || !/^https?:\/\//i.test(url) || !URL.canParse(url)) return player;
+        const media = messageMediaTypes[type];
+        const extension = new URL(url).pathname.match(media.extensions)?.[1]?.toLowerCase() || media.fallback;
+        const mediaName = media.name;
+        const label = window.YayaRendererUtils.t(`下载${mediaName}`);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = `btn btn-secondary archive-media-download archive-${type}-download`;
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.innerHTML = messageDownloadIcon;
+        button.onclick = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            const name = post.nameStr || post.groupName || '消息';
+            const filename = `【${name}】${mediaName}_${post.timeStr || ''}`
+                .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 120) + `.${extension}`;
+            void downloadMediaFileIconMode(url, filename, button, messageDownloadIcon, media.downloadType);
+        };
+        const row = document.createElement('span');
+        row.className = `archive-media-actions archive-${type}-actions`;
+        if (type !== 'voice') row.classList.add('archive-visual-actions');
+        if (player.style.margin) row.style.margin = player.style.margin;
+        player.replaceWith(row);
+        row.append(player, button);
+        return row;
     }
 
 
@@ -1398,7 +1485,7 @@ export function createMessageArchive({
         selectMessageCalendarDate(toMessageDateValue(now.getFullYear(), now.getMonth(), now.getDate()));
     }
 
-    function resetDateFilter() {
+    function clearMessageDateFilter() {
         if (messageDateFromInput) messageDateFromInput.value = '';
         if (messageDateToInput) messageDateToInput.value = '';
         legacyMessageDateParts.year = 'all';
@@ -1408,6 +1495,10 @@ export function createMessageArchive({
         if (dropdown) dropdown.style.display = 'none';
         syncMessageDateTriggerState();
         syncMessageDateFieldDisplays();
+    }
+
+    function resetDateFilter() {
+        clearMessageDateFilter();
         applyFilters();
         const view = document.getElementById('view-messages');
         if (view) {
@@ -1460,15 +1551,21 @@ export function createMessageArchive({
         applyMessageDateRangeFilter();
     }
 
-    function setFilter(type) {
+    function setMessageFilterType(type) {
         messageAnalysisDrilldown = '';
         filterType = type;
-
         document.querySelectorAll('.filter-chip').forEach(el => el.classList.remove('active'));
         document.getElementById(`filter-${type}`).classList.add('active');
+        document.getElementById('filter-favorites')?.setAttribute('aria-pressed', String(type === 'favorites'));
+        syncMessageAnalysisButtons();
+    }
 
+    function setFilter(type) {
+        if (type === 'favorites' && isWebRuntime) return;
+        setMessageFilterType(type);
         requestAnimationFrame(() => {
             setTimeout(() => {
+                if (filterType !== type) return;
                 applyFilters();
 
                 const view = document.getElementById('view-messages');
@@ -1569,12 +1666,15 @@ export function createMessageArchive({
         list.style.display = visible ? 'block' : 'none';
         document.getElementById('message-room-trigger').setAttribute('aria-expanded', String(visible));
     };
-    function selectMessageRoom(value) {
+    function setMessageRoomFilter(value) {
         const type = value === 'big' || value === 'small' ? value : 'all';
         document.getElementById('message-room-type').value = type;
         document.getElementById('message-room-label').textContent = window.YayaRendererUtils.t(type === 'big' ? '大房间' : type === 'small' ? '小房间' : '全部房间');
         document.getElementById('message-room-dropdown').style.display = 'none';
         document.getElementById('message-room-trigger').setAttribute('aria-expanded', 'false');
+    }
+    function selectMessageRoom(value) {
+        setMessageRoomFilter(value);
         messageAnalysisDrilldown = '';
         applyFilters();
     };
@@ -1638,6 +1738,188 @@ export function createMessageArchive({
         return applyWebMessageFilters({ resetPage: true });
     }
 
+    async function locateMessageInArchive(post) {
+        clearTimeout(searchTimeout);
+        searchTimeout = null;
+        document.getElementById('search-content-input').value = '';
+        document.getElementById('search-user-input').value = '';
+        document.getElementById('groupInput').value = '全部成员';
+        document.getElementById('memberDropdownList').style.display = 'none';
+        clearMessageDateFilter();
+        setMessageRoomFilter('all');
+        setMessageFilterType('all');
+
+        const queryToken = ++webMessageQueryToken;
+        pagedMessageLoadingMore = true;
+        statusMsg.textContent = window.YayaRendererUtils.t('正在定位上下文...');
+        try {
+            const result = await desktopMessageStore.getContext({
+                scope: 'all', indexId: post.indexId, key: post.exportKey, sourcePath: post.sourcePath,
+                memberName: post.groupName, radius: 15, sortOrder: currentSortOrder
+            });
+            if (queryToken !== webMessageQueryToken) return;
+            const posts = parseWebMessageRecords(result.records);
+            if (!posts.some(item => String(item.indexId) === String(result.targetId))) throw new Error('未找到原消息');
+            allPosts = posts;
+            currentFilteredPosts = posts.slice();
+            webMessagePage = 1;
+            pagedMessageCursors = new Map();
+            if (result.nextCursor) pagedMessageCursors.set(2, result.nextCursor);
+            previousMessageCursor = result.previousCursor;
+            webMessageHasMore = Boolean(result.nextCursor);
+            pagedMessageMatchedCount = Number(webMessageSummary.totalCount) || posts.length;
+            outputList.replaceChildren();
+            resetMessageRenderState();
+            locatedMessageId = result.targetId;
+            renderNextBatch();
+            const target = outputList.querySelector('.context-highlight');
+            target?.scrollIntoView({ block: 'center' });
+            locatedMessageTimer = setTimeout(() => {
+                target?.classList.remove('context-highlight');
+                locatedMessageId = null;
+                locatedMessageTimer = null;
+            }, 1000);
+        } catch (error) {
+            if (queryToken !== webMessageQueryToken) return;
+            showToast(window.YayaRendererUtils.t(`定位失败：${error.message || error}`));
+            await applyFilters();
+        } finally {
+            if (queryToken === webMessageQueryToken) pagedMessageLoadingMore = false;
+        }
+    }
+
+    async function loadPreviousLocatedMessages() {
+        if (!previousMessageCursor || pagedMessageLoadingMore) return;
+        const queryToken = webMessageQueryToken;
+        pagedMessageLoadingMore = true;
+        try {
+            const result = await desktopMessageStore.queryPage({
+                ...getWebMessageFilterInput(),
+                sortOrder: currentSortOrder === 'asc' ? 'desc' : 'asc',
+                cursor: previousMessageCursor, limit: 30
+            });
+            if (queryToken !== webMessageQueryToken) return;
+            const posts = parseWebMessageRecords(result.records);
+            previousMessageCursor = result.hasMore ? result.nextCursor : null;
+            if (!posts.length) return;
+            const fragment = document.createDocumentFragment();
+            for (const post of posts) fragment.appendChild(createMessageListRow(post));
+            const first = outputList.firstElementChild;
+            const top = first?.getBoundingClientRect().top;
+            outputList.prepend(fragment);
+            if (first) scrollContainer.scrollTop += first.getBoundingClientRect().top - top;
+            allPosts = posts.concat(allPosts);
+            currentFilteredPosts = posts.concat(currentFilteredPosts);
+            renderedCount += posts.length;
+            observeArchiveFlipUsers(scrollContainer);
+        } catch (error) {
+            if (queryToken === webMessageQueryToken) showToast(window.YayaRendererUtils.t(`加载较早列表位置失败：${error.message || error}`));
+        } finally {
+            if (queryToken === webMessageQueryToken) pagedMessageLoadingMore = false;
+        }
+    }
+
+    function syncMessageAnalysisButtons() {
+        const disabled = !messageIndexLoadState.initialized || filterType === 'favorites';
+        for (const button of [analysisBtn, dateBtn, document.getElementById('giftAnalysisBtn'), document.getElementById('speechAnalysisBtn')]) {
+            if (button) button.disabled = disabled;
+        }
+    }
+
+    function messageFavoriteId(post) {
+        if (post.exportKey) return JSON.stringify([post.groupName, post.exportKey]);
+        return JSON.stringify([post.groupName, post.userId || post.nameStr, getMessagePostTimeMs(post), post.contentHtml, post.audioUrl, post.videoUrl, post.liveId]);
+    }
+
+    function readMessageFavorites() {
+        try {
+            const posts = JSON.parse(readStoredStringSetting(messageFavoritesKey, '[]'));
+            if (Array.isArray(posts)) return posts.filter(post => post && typeof post.contentHtml === 'string');
+        } catch (error) {
+            window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/message-archive-feature.mjs');
+        }
+        return [];
+    }
+
+    function renderFavoriteMessages() {
+        closeMessageContextMenu();
+        webMessageQueryToken++;
+        pagedMessageLoadingMore = false;
+        webMessageHasMore = false;
+        previousMessageCursor = null;
+        const favorites = readMessageFavorites();
+        allPosts = currentFilteredPosts = filterMessagePostsInMemory(favorites);
+        pagedMessageMatchedCount = currentFilteredPosts.length;
+        outputList.replaceChildren();
+        resetMessageRenderState();
+        scrollContainer.scrollTop = 0;
+        if (!currentFilteredPosts.length) {
+            const empty = favorites.length ? '没有匹配的收藏消息' : '还没有收藏消息';
+            outputList.innerHTML = `<div class="placeholder-tip"><h3>${escapeHtml(window.YayaRendererUtils.t(empty))}</h3></div>`;
+        } else {
+            renderNextBatch();
+        }
+        updateStatus();
+    }
+
+    function closeMessageContextMenu() {
+        messageContextMenu?.remove();
+        messageContextMenu = null;
+    }
+
+    function showMessageContextMenu(event, post) {
+        event.preventDefault();
+        closeMessageContextMenu();
+        const id = messageFavoriteId(post);
+        const isFavorite = readMessageFavorites().some(saved => messageFavoriteId(saved) === id);
+        const menu = document.createElement('div');
+        menu.className = 'yaya-context-menu';
+        menu.style.cssText = 'position: fixed; z-index: 10010; min-width: 110px;';
+        const locate = document.createElement('button');
+        locate.type = 'button';
+        locate.className = 'yaya-context-menu-item';
+        locate.textContent = window.YayaRendererUtils.t('定位上下文');
+        locate.onclick = () => {
+            closeMessageContextMenu();
+            void locateMessageInArchive(post);
+        };
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'yaya-context-menu-item';
+        button.textContent = window.YayaRendererUtils.t(isFavorite ? '取消收藏' : '收藏');
+        button.onclick = () => {
+            closeMessageContextMenu();
+            const favorites = readMessageFavorites().filter(saved => messageFavoriteId(saved) !== id);
+            if (!isFavorite) favorites.push(post);
+            try {
+                writeStoredStringSetting(messageFavoritesKey, JSON.stringify(favorites));
+            } catch {
+                showToast(window.YayaRendererUtils.t('保存收藏失败'));
+                return;
+            }
+            showToast(window.YayaRendererUtils.t(isFavorite ? '已取消收藏' : '已收藏'));
+            if (filterType === 'favorites') renderFavoriteMessages();
+        };
+        menu.append(locate, button);
+        document.body.append(menu);
+        menu.style.left = `${Math.max(0, Math.min(event.clientX, window.innerWidth - menu.offsetWidth))}px`;
+        menu.style.top = `${Math.max(0, Math.min(event.clientY, window.innerHeight - menu.offsetHeight))}px`;
+        messageContextMenu = menu;
+        locate.focus({ preventScroll: true });
+    }
+
+    if (!isWebRuntime) {
+        document.addEventListener('pointerdown', event => {
+            if (messageContextMenu && !messageContextMenu.contains(event.target)) closeMessageContextMenu();
+        });
+        document.addEventListener('scroll', closeMessageContextMenu, true);
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') closeMessageContextMenu();
+        });
+        window.addEventListener('resize', closeMessageContextMenu);
+        window.addEventListener('yaya:view-changed', closeMessageContextMenu);
+    }
+
     function updateStatus() {
         const names = {
             'all': '全部',
@@ -1647,19 +1929,32 @@ export function createMessageArchive({
             'audio': '语音',
             'reply': '翻牌',
             'gift': '礼物',
+            'favorites': '收藏',
             'live-record': '直播'
         };
         statusMsg.textContent = window.YayaRendererUtils.t(`[${names[filterType]}] 共 ${pagedMessageMatchedCount || 0} 条`);
     }
     scrollContainer.addEventListener('scroll', () => {
+        if (previousMessageCursor && scrollContainer.scrollTop < 100) {
+            if (scrollContainer.clientHeight > 0) void loadPreviousLocatedMessages();
+            return;
+        }
         if (scrollContainer.scrollTop + scrollContainer.clientHeight < scrollContainer.scrollHeight - 300) return;
         if (renderedCount < currentFilteredPosts.length) scheduleNextBatch();
         else loadNextPagedMessageBatch();
     });
+    if (!isWebRuntime) {
+        scrollContainer.addEventListener('wheel', event => {
+            if (event.deltaY < 0 && scrollContainer.scrollTop < 100) void loadPreviousLocatedMessages();
+        }, { passive: true });
+    }
 
     let messageContextRequest = 0;
-    async function openContextModal(targetGlobalIndex) {
-        const targetPost = allPosts[targetGlobalIndex];
+    function openContextModal(targetGlobalIndex) {
+        return openMessageContext(allPosts[targetGlobalIndex], filterType === 'favorites');
+    }
+
+    async function openMessageContext(targetPost, fromFavorites = false) {
         if (!targetPost) return;
         const request = ++messageContextRequest;
         contextListContainer.textContent = window.YayaRendererUtils.t('正在读取上下文...');
@@ -1674,9 +1969,13 @@ export function createMessageArchive({
                     memberName: targetPost.groupName, key: targetPost.exportKey, radius: 10 });
                 if (request !== messageContextRequest) return;
                 contextPosts = parseWebMessageRecords(result.records, 'asc');
-                targetIndex = contextPosts.findIndex(post => targetPost.indexId
-                    ? String(post.indexId) === String(targetPost.indexId)
-                    : post.exportKey === targetPost.exportKey);
+                targetIndex = contextPosts.findIndex(post => fromFavorites
+                    ? messageFavoriteId(post) === messageFavoriteId(targetPost)
+                    : targetPost.indexId ? String(post.indexId) === String(targetPost.indexId) : post.exportKey === targetPost.exportKey);
+                if (fromFavorites && targetIndex < 0) {
+                    contextListContainer.textContent = window.YayaRendererUtils.t('原消息已不在索引中');
+                    return;
+                }
             } else {
                 const groupPosts = allPosts.filter(post => targetPost.sourcePath
                     ? post.sourcePath === targetPost.sourcePath : post.groupName === targetPost.groupName)
@@ -1836,7 +2135,8 @@ export function createMessageArchive({
                 console.warn('自动抓取后的消息索引刷新失败:', error);
             });
         } else {
-            ensureMessageViewportFilled();
+            if (filterType === 'favorites') renderFavoriteMessages();
+            else ensureMessageViewportFilled();
         }
     }
 
@@ -1861,8 +2161,6 @@ export function createMessageArchive({
         const cInput = document.getElementById('search-content-input');
         const uInput = document.getElementById('search-user-input');
         const rBtn = document.getElementById('btn-clear-search');
-
-        let searchTimeout = null;
 
         function handleInstantSearch(event) {
             if (event?.isTrusted) messageAnalysisDrilldown = '';

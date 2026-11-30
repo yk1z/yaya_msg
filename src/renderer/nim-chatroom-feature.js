@@ -835,7 +835,7 @@
         function setLiveOnlineCount(value) {
             const countNode = document.getElementById('current-live-online');
             if (!countNode) return;
-            const count = Number(value);
+            const count = Number(value ?? NaN);
             countNode.textContent = Number.isFinite(count) && count >= 0
                 ? String(Math.round(count))
                 : '--';

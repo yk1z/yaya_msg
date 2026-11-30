@@ -2,6 +2,7 @@ const features = window.YayaRendererFeatures ||= {};
 const noop = () => {};
 const disabledFeature = methods => () => Object.fromEntries(methods.map(name => [name, noop]));
 
+features.createAnnouncementFeature = disabledFeature(['checkGitHubNotice', 'closeAnnouncement']);
 features.createYk1zHomeFeature = () => ({ initYk1zHomePanel: noop });
 
 features.createPrivateMessagesFeature = disabledFeature([

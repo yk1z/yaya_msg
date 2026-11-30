@@ -139,8 +139,14 @@
             }
         }
 
+        function getOpenLiveParticipantsButton() {
+            const playbackPage = document.getElementById('live-player-view')?.parentElement;
+            return playbackPage?.querySelector(':scope > .stage-replay-header:not([hidden]) [data-replay-action="participants"]')
+                || document.getElementById('btn-player-participants');
+        }
+
         function setOpenLiveParticipantsText(text, visible = true) {
-            const buttonEl = document.getElementById('btn-player-participants');
+            const buttonEl = getOpenLiveParticipantsButton();
             const statusEl = document.getElementById('openlive-participants-modal-status');
             const listEl = document.getElementById('openlive-participants-modal-list');
             const shouldShow = ENABLE_OPENLIVE_PARTICIPANTS && visible;
@@ -290,7 +296,7 @@
         function renderOpenLiveParticipants(participants, groupHint = '') {
             const normalizedParticipants = enrichOpenLiveParticipants(participants, groupHint);
             if (SHOW_MEMBER_RANK) normalizedParticipants.sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
-            const buttonEl = document.getElementById('btn-player-participants');
+            const buttonEl = getOpenLiveParticipantsButton();
             const statusEl = document.getElementById('openlive-participants-modal-status');
             const listEl = document.getElementById('openlive-participants-modal-list');
             if (buttonEl) {
@@ -676,13 +682,19 @@
             const targetPlayerPageId = sourceView === 'performance'
                 ? 'view-performance-player'
                 : (isLiveContent ? 'view-open-live-player' : 'view-open-live-record-player');
+            const playerView = document.getElementById('live-player-view');
+            const activatedPlaybackPage = playerView && typeof activateMediaPlaybackPage === 'function'
+                && activateMediaPlaybackPage(targetPlayerPageId, playerView);
             const targetPlayerPage = document.getElementById(targetPlayerPageId);
+            const stageReplayHeader = targetPlayerPage?.querySelector(':scope > .stage-replay-header');
+            if (stageReplayHeader) stageReplayHeader.hidden = isLiveContent;
+            const replayHeader = isLiveContent ? null : stageReplayHeader;
 
             const mediaListControls = document.getElementById('media-list-controls');
             const paginationControls = document.getElementById('vod-pagination-controls');
             const mediaListArea = document.getElementById('media-list-area');
             const liveControls = document.getElementById('live-list-controls');
-            const rankButton = document.getElementById('btn-player-rank');
+            const rankButton = replayHeader?.querySelector('[data-replay-action="rank"]') || document.getElementById('btn-player-rank');
             const rankContainer = document.getElementById('live-rank-container');
             if (mediaListControls) mediaListControls.style.display = 'none';
             if (paginationControls) paginationControls.style.display = 'none';
@@ -697,10 +709,7 @@
                 setReturnToPerformance(sourceView === 'performance');
             }
 
-            const playerView = document.getElementById('live-player-view');
-            if (targetPlayerPage && playerView && typeof activateMediaPlaybackPage === 'function') {
-                activateMediaPlaybackPage(targetPlayerPage.id, playerView);
-            } else if (targetPlayerPage && playerView) {
+            if (!activatedPlaybackPage && targetPlayerPage && playerView) {
                 if (playerView.parentElement !== targetPlayerPage) {
                     targetPlayerPage.appendChild(playerView);
                 }
@@ -712,7 +721,7 @@
                 targetPlayerPage.style.flexDirection = 'column';
                 targetPlayerPage.scrollTop = 0;
                 playerView.style.display = 'flex';
-            } else {
+            } else if (!activatedPlaybackPage) {
                 if (mediaView) {
                     mediaView.style.display = 'flex';
                     mediaView.style.flexDirection = 'column';
@@ -723,15 +732,17 @@
                 configurePlayerLayout(targetPlayerPage?.dataset.mediaPlaybackMode || (isLiveContent ? 'open-live' : 'open-live-record'));
             }
 
-            const authorEl = document.getElementById('current-live-author');
+            const getHeaderField = field => replayHeader?.querySelector(`[data-replay-field="${field}"]`)
+                || document.getElementById(`current-live-${field}`);
+            const authorEl = getHeaderField('author');
             if (authorEl) authorEl.textContent = window.YayaRendererUtils.t(nickname || '未知成员');
 
             const sectionTitle = document.getElementById('live-view-title');
-            if (sectionTitle) sectionTitle.textContent = window.YayaRendererUtils.t(isLiveContent ? '公演直播' : '公演记录');
+            if (sectionTitle && !replayHeader) sectionTitle.textContent = window.YayaRendererUtils.t(isLiveContent ? '公演直播' : '公演记录');
 
-            const titleEl = document.getElementById('current-live-title');
-            const dateEl = document.getElementById('current-live-date');
-            const timeEl = document.getElementById('current-live-time');
+            const titleEl = getHeaderField('title');
+            const dateEl = getHeaderField('date');
+            const timeEl = getHeaderField('time');
             if (titleEl) titleEl.textContent = title || '';
 
             if (startTime) {
@@ -776,7 +787,10 @@
                     if (typeof backToLiveList === 'function') backToLiveList();
                     return;
                 }
-                await startPlayer(streamUrl, title, isLiveContent, null, [], { clearAuxPanels: true });
+                await startPlayer(streamUrl, title, isLiveContent, null, [], {
+                    clearAuxPanels: true,
+                    ...(isLiveContent ? {} : { liveId })
+                });
             } catch (error) {
                 if (!isCurrent()) return;
                 console.error('[网络/系统错误]', error);

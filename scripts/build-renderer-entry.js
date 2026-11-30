@@ -5,7 +5,9 @@ const esbuild = require('esbuild');
 const projectRoot = path.join(__dirname, '..');
 function buildRendererEntry(outputRoot = projectRoot, { web = false } = {}) {
     const nobleDir = path.dirname(require.resolve('@noble/hashes/legacy'));
-    const license = fs.readFileSync(path.join(nobleDir, 'LICENSE'), 'utf8').trim();
+    const licensePaths = [path.join(nobleDir, 'LICENSE')];
+    if (!web) licensePaths.push(path.join(path.dirname(require.resolve('semver/package.json')), 'LICENSE'));
+    const licenses = licensePaths.map(file => fs.readFileSync(file, 'utf8').trim()).join('\n\n');
     esbuild.buildSync({
         entryPoints: [path.join(projectRoot, 'src/renderer/index.mjs')],
         outfile: path.join(outputRoot, 'src/renderer/vendor/renderer-entry.js'),
@@ -19,7 +21,7 @@ function buildRendererEntry(outputRoot = projectRoot, { web = false } = {}) {
         target: ['es2020'],
         minify: true,
         legalComments: 'none',
-        banner: { js: '/*!\n' + license + '\n*/' }
+        banner: { js: '/*!\n' + licenses + '\n*/' }
     });
 }
 

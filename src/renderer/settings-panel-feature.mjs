@@ -19,6 +19,7 @@ export function createSettingsPanelFeature({
         'path-clip': 'yaya_path_clip',
         'path-media': 'yaya_path_media',
         'path-flip': 'yaya_path_flip',
+        'path-voice': 'yaya_path_voice',
         'path-room-radio': 'yaya_path_room_radio'
     };
 

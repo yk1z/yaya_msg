@@ -723,6 +723,32 @@ function getMessageIndexContext(payload = {}) {
     const id = Number(payload.indexId);
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error('缺少目标消息 ID');
     const radius = Math.max(1, Math.min(50, Math.trunc(Number(payload.radius) || 10)));
+    if (payload.scope === 'all') {
+        const select = `SELECT messages.id, message_files.path AS source_path, member_name, sort_time,
+            record_offset, record_length, message_key FROM messages
+            JOIN message_files ON message_files.file_id = messages.file_id`;
+        const key = String(payload.key || '');
+        const sourcePath = String(payload.sourcePath || '');
+        const center = (key && sourcePath && db.prepare(`${select} WHERE message_files.path = ? AND message_key = ?`).get(sourcePath, key))
+            || db.prepare(`${select} WHERE messages.id = ?`).get(id);
+        if (!center || (key && String(center.message_key) !== key) || (payload.memberName && center.member_name !== payload.memberName)) {
+            throw new Error('目标消息已不在索引中，请刷新检索结果');
+        }
+        const asc = payload.sortOrder === 'asc';
+        const neighbors = (operator, direction) => db.prepare(`${select}
+            WHERE (sort_time, messages.id) ${operator} (?, ?)
+            ORDER BY sort_time ${direction}, messages.id ${direction} LIMIT ?
+        `).all(center.sort_time, center.id, radius + 1);
+        const before = neighbors(asc ? '<' : '>', asc ? 'DESC' : 'ASC');
+        const after = neighbors(asc ? '>' : '<', asc ? 'ASC' : 'DESC');
+        const rows = [...before.slice(0, radius).reverse(), center, ...after.slice(0, radius)];
+        const cursorFor = row => ({ sortTime: Number(row.sort_time), id: Number(row.id) });
+        return {
+            records: hydrateIndexedRows(rows), targetId: center.id,
+            previousCursor: before.length > radius ? cursorFor(rows[0]) : null,
+            nextCursor: after.length > radius ? cursorFor(rows.at(-1)) : null
+        };
+    }
     const target = db.prepare('SELECT id, file_id, sort_time FROM messages WHERE id = ?').get(id);
     if (!target) throw new Error('目标消息已不在索引中，请刷新检索结果');
     const select = `SELECT messages.id, message_files.path AS source_path, member_name,

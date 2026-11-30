@@ -417,6 +417,40 @@
                 autoCheckinCard?.remove();
             }
 
+            const downloadRow = document.createElement('label');
+            downloadRow.className = 'gift-effects-setting-row';
+            const downloadCopy = document.createElement('span');
+            const downloadName = document.createElement('strong');
+            downloadName.textContent = '下载按钮';
+            const downloadHint = document.createElement('span');
+            downloadHint.id = 'message-download-buttons-description';
+            downloadHint.textContent = '在消息检索和翻牌历史的媒体旁显示下载按钮';
+            downloadCopy.append(downloadName, downloadHint);
+            const downloadToggle = document.createElement('input');
+            downloadToggle.type = 'checkbox';
+            downloadToggle.id = 'message-download-buttons-enabled';
+            downloadToggle.className = 'gift-effects-setting-switch';
+            downloadToggle.setAttribute('role', 'switch');
+            downloadToggle.setAttribute('aria-label', '下载按钮');
+            downloadToggle.setAttribute('aria-describedby', downloadHint.id);
+            const downloadButtonsKey = 'messageDownloadButtonsEnabled';
+            const applyDownloadButtonsSetting = () => {
+                document.documentElement.classList.toggle('message-download-buttons-hidden', !downloadToggle.checked);
+            };
+            downloadToggle.checked = window.desktop.appSettings?.getSettingValueSync?.(downloadButtonsKey, true) !== false;
+            applyDownloadButtonsSetting();
+            downloadToggle.addEventListener('change', () => {
+                try {
+                    window.desktop.appSettings.setSettingValueSync(downloadButtonsKey, downloadToggle.checked);
+                    applyDownloadButtonsSetting();
+                } catch (_) {
+                    downloadToggle.checked = !downloadToggle.checked;
+                    window.showToast?.('保存下载按钮设置失败，请重试');
+                }
+            });
+            downloadRow.append(downloadCopy, downloadToggle);
+            card.appendChild(downloadRow);
+
             const proxyToggle = document.getElementById('use-yaya-api-proxy');
             const proxyCard = proxyToggle?.closest('.Box-row');
             if (proxyToggle && proxyCard) {

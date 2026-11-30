@@ -15,7 +15,7 @@
     const $ = id => document.getElementById(id);
     const state = { token: '', userId: '', generation: 0, loading: false, loaded: false, busy: false, stale: true,
         info: {}, balance: null, events: [], active: null, engine: null,
-        timer: null, tick: null, signalId: '', signalOff: [], filter: 'all', search: '',
+        timer: null, tick: null, signalId: '', signalTicketId: '', signalOff: [], filter: 'all', search: '',
         group: '0', status: '', rtcStatus: '', paused: false, deadline: 0, muted: false, camera: true,
         remote: new Set(), joined: false, entering: false, ticketId: '0', tickets: [], ticketsLoaded: false, signalSequence: 0,
         started: false, expiryTimer: null, rtcReady: false, signalHealthy: false, signalRetryTimer: null, signalRetryAttempt: 0,
@@ -25,10 +25,24 @@
     let quitPrompt = null;
     let historySession = null;
     let devicePickerCleanup = null;
+    const automaticReservations = new Map();
+    const automaticReservationResults = new Map();
+    let automaticReservationTimer = null;
+    let automaticReservationRunning = false;
+    let automaticReservationSubmission = null;
+    let automaticReservationRevision = 0;
+    let automaticReservationClock = null;
+    const automaticReservationCheckLead = 7000;
+    const automaticReservationCheckMaxAge = 30000;
+    const automaticReservationClockMaxLatency = 2500;
+    const automaticReservationWindow = 5 * 60000;
+    const automaticReservationPollInterval = 10000;
     let rtcCleanup = Promise.resolve();
     const searchNames = new Map();
     const listMarkup = new WeakMap();
     const entryCalls = new Map();
+    const watchedReservations = new Map();
+    let backgroundWatchTimer = null;
     const messageKeys = new Set();
     let lastToast = { text: '', time: 0 };
     let requestSequence = 0;
@@ -89,8 +103,9 @@
     }
     async function invoke(channel, payload = {}, requestToken = state.token) {
         const started = Date.now();
+        const startedAt = performance.now();
         const context = { api: channel, requestId: `renderer-${state.generation}-${++requestSequence}`, eventId: payload.eventId,
-            count: payload.tpNum, ticketId: state.ticketId, connectionId: state.signalId };
+            count: payload.tpNum, ticketId: payload.ticketId ?? state.ticketId, connectionId: state.signalId };
         logEvent('request-start', { ...context, request: payload });
         let response;
         try {
@@ -101,6 +116,7 @@
                 error.code = result?.code;
                 throw error;
             }
+            if (requestToken === state.token && requestToken === token()) updateAutomaticReservationClock(result.serverTime, startedAt);
             logEvent('request-success', { ...context, response: result, elapsedMilliseconds: Date.now() - started });
             return result;
         } catch (error) {
@@ -195,7 +211,11 @@
             <div class="netface-heading"><h2 id="netface-activity">正在加载活动…</h2>
                 <div class="netface-summary-actions"><button class="btn btn-secondary" id="netface-choose-activity">选择活动</button><button class="btn btn-secondary" id="netface-refresh">刷新</button></div></div>
             <div class="netface-summary"><div class="netface-balance-block"><span class="netface-label">我的握手资格</span><div><strong id="netface-balance">—</strong><span>次</span></div></div>
-                <div class="netface-summary-actions"><button class="btn btn-primary" id="netface-redeem">兑换资格</button><button class="btn btn-secondary" id="netface-history">兑换记录</button><button class="btn btn-secondary" id="netface-device">设备检查</button></div></div>
+                <div class="netface-summary-actions"><button class="btn btn-secondary" id="netface-redeem">兑换资格</button><button class="btn btn-secondary" id="netface-history">兑换记录</button><button class="btn btn-primary" id="netface-device">设备检查</button></div></div>
+            <div id="netface-auto-reservation" class="netface-auto-reservation" hidden>
+                <div id="netface-auto-reservation-tasks"></div>
+                <div id="netface-auto-reservation-status" role="status"></div>
+            </div>
             </section>
             <section id="netface-call" class="netface-call" hidden>
                 <div class="netface-call-heading"><strong id="netface-call-title">云握手房间</strong><div id="netface-staff" role="status"></div><span id="netface-call-status">准备连接</span></div>
@@ -214,6 +234,13 @@
         $('netface-redeem').onclick = redeem;
         $('netface-history').onclick = () => history(true);
         $('netface-device').onclick = devices;
+        $('netface-auto-reservation-tasks').onclick = event => {
+            const button = event.target.closest('[data-cancel-auto-reservation]');
+            const job = automaticReservations.get(button?.dataset.cancelAutoReservation);
+            if (job && !job.submitting) {
+                finishAutomaticReservation(job, `已取消 ${job.name} 的自动预约`, { keepResult: false });
+            }
+        };
         $('netface-tab-all').onclick = () => filter('all');
         $('netface-tab-mine').onclick = () => filter('mine');
         $('netface-group').onchange = event => { state.group = event.target.value; renderList(); };
@@ -255,6 +282,7 @@
     function renderList() {
         const list = $('netface-list');
         if (!list) return;
+        renderAutomaticReservation();
         const keyword = normalizeSearch(state.search);
         const events = state.events.filter(item => (state.filter !== 'mine' || item.ordered)
             && (state.group === '0' || String(item.groupId) === state.group)
@@ -275,7 +303,13 @@
             if (!avatar && star.avatar && !/^[a-z]+:/i.test(star.avatar)) avatar = safeUrl(`https://source.48.cn/${String(star.avatar).replace(/^\//, '')}`);
             const canReserve = Number(item.status) === 1 && !item.ordered;
             const canJoin = item.ordered && [3, 4, 5].includes(Number(item.status));
-            const label = Number(item.status) === 5 ? '超时未入场' : canJoin ? '进入房间' : canReserve ? '预约' : model.statusText[Number(item.status)] || '活动状态待确认';
+            const canSchedule = automaticReservationStart(item) > automaticReservationNow() && Number(item.status) === 0 && !item.ordered;
+            const scheduled = automaticReservations.has(automaticReservationKey(state.ticketId, item.eventId));
+            const action = canSchedule ? 'auto-reserve' : canJoin ? 'join' : 'reserve';
+            const label = scheduled && !canJoin ? '已预约' : canSchedule ? '自动预约' : Number(item.status) === 5 ? '超时未入场' : canJoin ? '进入房间' : canReserve ? '预约' : model.statusText[Number(item.status)] || '活动状态待确认';
+            const actionDisabled = (!canJoin && (scheduled || Boolean(automaticReservationSubmission)))
+                || !(canReserve || canJoin || canSchedule) || state.stale || state.busy
+                || state.entering || state.active;
             const entryCall = entryCalls.get(item.eventId);
             const entryCountdown = entryCall && !entryCall.expired ? `<span class="netface-entry-countdown" data-entry-countdown="${esc(item.eventId)}">${Math.max(0, Math.ceil((entryCall.deadline - Date.now()) / 1000))}秒后失效</span>` : '';
             const name = star.name || star.nickname || '成员';
@@ -295,7 +329,7 @@
             return `<article class="netface-card" data-status="${Number(item.status)}" data-ordered="${item.ordered}"><div class="netface-member"${hasUserProfile ? ` data-netface-profile-id="${userId}"` : ''}>${avatar ? `<img src="${esc(avatar)}" alt="" loading="lazy">` : '<div class="netface-avatar">☁</div>'}<div class="netface-member-info"><h3 title="${esc(name)}">${nameLabel}</h3>${teamLabel ? `<div class="netface-member-affiliation">${teamLabel}</div>` : ''}</div></div>
                 <div class="netface-schedule"><div><span>预约时间</span><time>${esc(reservationTime(item.queueStartTime))}</time></div><div><span>开始时间</span><time>${esc(item.startTime || '待公布')}</time></div></div>
                 <div class="netface-card-meta"><div><span>${item.ordered ? '排队号' : '队列'}</span><strong>${item.ordered ? esc(item.queneNumber || item.queueNumber || '—') : `${esc(item.queueSize ?? '—')} <span class="netface-count-unit">人</span>`}</strong></div><div><span>预计等待</span><strong>${esc(waitTime(item))}</strong></div></div>
-                <div class="netface-card-actions">${bookingStatus}${item.ordered && Number(item.status) === 2 ? `<button class="btn btn-secondary" data-event="${esc(item.eventId)}" data-action="cancel" ${state.busy ? 'disabled' : ''}>取消预约</button>` : `<button class="btn ${canReserve || canJoin ? 'btn-primary' : 'btn-secondary'}" data-event="${esc(item.eventId)}" data-action="${canJoin ? 'join' : 'reserve'}" ${!(canReserve || canJoin) || state.stale || state.busy || state.entering || state.active ? 'disabled' : ''}>${esc(label)}${entryCountdown}</button>`}</div>
+                <div class="netface-card-actions">${bookingStatus}${item.ordered && Number(item.status) === 2 ? `<button class="btn btn-secondary" data-event="${esc(item.eventId)}" data-action="cancel" ${state.busy || automaticReservationSubmission ? 'disabled' : ''}>取消预约</button>` : `<button class="btn ${canReserve || canJoin || canSchedule ? 'btn-primary' : 'btn-secondary'}" data-event="${esc(item.eventId)}" data-action="${action}" ${actionDisabled ? 'disabled' : ''}>${esc(label)}${entryCountdown}</button>`}</div>
             </article>`;
         }).join('');
         if (!updateListMarkup(list, html)) return;
@@ -303,6 +337,7 @@
             logEvent('ui-action', { action: button.dataset.action, eventId: button.dataset.event });
             const item = state.events.find(v => v.eventId === button.dataset.event);
             if (button.dataset.action === 'reserve') reserve(item);
+            else if (button.dataset.action === 'auto-reserve') reserve(item, true);
             else if (button.dataset.action === 'cancel') cancel(item);
             else join(item);
         }; });
@@ -332,14 +367,17 @@
                 }
             }
             messageKeys.delete('activities');
+            const reservationResults = new Map(automaticReservationResults);
+            const previousWatches = new Map(watchedReservations);
             const result = await invoke('fetch-netface-events', { ticketId: state.ticketId }, requestToken);
             if (!current(generation, requestToken)) return;
             const previous = new Map(state.events.map(v => [v.eventId, Number(v.status)]));
             state.info = result.content || {};
             state.events = model.events(state.info);
             for (const [eventId, call] of entryCalls) {
+                if (call.ticketId !== state.ticketId) continue;
                 let item = state.events.find(event => event.eventId === eventId);
-                if (!item?.ordered && call.receivedAt >= refreshStarted) {
+                if (!item?.ordered && (call.receivedAt >= refreshStarted || Date.now() < call.deadline)) {
                     item = { ...call.item };
                     state.events = state.events.filter(event => event.eventId !== eventId);
                     state.events.push(item);
@@ -347,6 +385,7 @@
                 if (!item?.ordered) entryCalls.delete(eventId);
                 else item.status = call.expired ? 5 : 3;
             }
+            syncWatchedReservations(state.ticketId, state.events, previousWatches);
             state.stale = false; state.loaded = true;
             $('netface-activity').textContent = state.info.ticketName || '当前活动';
             const groups = state.info.groupInfos || [];
@@ -355,6 +394,13 @@
             $('netface-group').value = state.group;
             styleDropdown($('netface-group'));
             for (const item of state.events) {
+                if (!item.ordered && [0, 1, '0', '1'].includes(item.status)) {
+                    const key = automaticReservationKey(state.ticketId, item.eventId);
+                    const previousResult = reservationResults.get(key);
+                    if (previousResult?.booked && previousResult === automaticReservationResults.get(key)) {
+                        automaticReservationResults.delete(key);
+                    }
+                }
                 if (item.ordered && [3, 4].includes(Number(item.status)) && ![3, 4].includes(previous.get(item.eventId))) window.showToast?.(`${item.starInfo?.name || '成员'}的云握手可以入场了，请及时进入`);
             }
             renderList();
@@ -377,7 +423,7 @@
             const failure = results.find(v => v.status === 'rejected');
             if (failure) message(`场次已更新，${failure.reason.message}`, true, { key: 'refresh', repeat: manual });
             else messageKeys.delete('refresh');
-            if (!state.signalId && !state.signalRetryTimer && !state.active && !state.entering && state.info.chatRoomId) void connectSignals('');
+            if (state.signalTicketId !== state.ticketId && !state.signalRetryTimer && !state.active && !state.entering && state.info.chatRoomId) void connectSignals('');
         } catch (error) {
             if (current(generation, requestToken)) {
                 state.stale = true;
@@ -414,12 +460,20 @@
     }
     async function mutation(channel, payload, success) {
         if (state.busy) return;
+        if (automaticReservationSubmission) { message('正在提交自动预约，请稍候'); return; }
+        automaticReservationRevision++;
         state.busy = true; renderList();
         const generation = state.generation, requestToken = state.token;
         const button = $('netface-confirm'); if (button) button.disabled = true;
         try {
             const result = await invoke(channel, payload, requestToken);
             if (!current(generation, requestToken)) return;
+            if (channel === 'cancel-netface') {
+                removeWatchedReservation(state.ticketId, payload.eventId);
+                if (automaticReservationResults.delete(automaticReservationKey(state.ticketId, payload.eventId))) renderAutomaticReservation();
+            } else if (channel === 'reserve-netface') {
+                watchReservation(state.ticketId, state.events.find(item => item.eventId === payload.eventId));
+            }
             state.status = success;
             closeModal();
             message(success);
@@ -436,14 +490,220 @@
             }
         }
     }
-    function reserve(item) {
-        if (!item || Number(item.status) !== 1 || item.ordered || state.stale) return;
-        const max = Math.min(state.balance ?? 0, Number(item.maxSingleNum || state.info.maxTpNum || 1), Number(state.info.maxTpNum || 999));
+    function automaticReservationStart(item) {
+        const time = Number(item?.queueStartTime);
+        return Number.isSafeInteger(time) && time > 0 && time <= 8640000000000000 ? time : 0;
+    }
+    function automaticReservationNow() {
+        if (!automaticReservationClock) return Date.now();
+        return automaticReservationClock.serverTime + (performance.now() - automaticReservationClock.receivedAt);
+    }
+    function updateAutomaticReservationClock(serverTime, startedAt) {
+        if (!Number.isSafeInteger(serverTime) || serverTime <= 0) return;
+        const receivedAt = performance.now();
+        if (receivedAt - startedAt > automaticReservationClockMaxLatency) return;
+        if (automaticReservationClock && serverTime <= automaticReservationNow()) return;
+        automaticReservationClock = { serverTime, receivedAt };
+        scheduleAutomaticReservationCheck();
+    }
+    const automaticReservationKey = (ticketId, eventId) => JSON.stringify([ticketId, eventId]);
+    function reservationLimit(item, info, balance) {
+        const max = Math.min(balance ?? 0, Number(item.maxSingleNum || info.maxTpNum || 1), Number(info.maxTpNum || 999), 999);
+        return Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+    }
+    function renderAutomaticReservation() {
+        const el = $('netface-auto-reservation');
+        if (!el) return;
+        el.hidden = !automaticReservations.size && !automaticReservationResults.size;
+        const tasks = Array.from(automaticReservations.values(), job => {
+            const status = job.submitting
+                ? `正在提交 ${job.name} 的自动预约…`
+                : job.uncertain ? `正在核对 ${job.name} 的自动预约结果…`
+                : job.waitingToOpen ? `${job.name} · 等待服务端开放 · ${job.count} 次资格`
+                : `${job.name} · ${reservationTime(job.opensAt)} 开放 · ${job.count} 次资格`;
+            const cancel = job.submitting ? '' : `<button type="button" class="btn btn-secondary" data-cancel-auto-reservation="${esc(job.key)}" aria-label="取消 ${esc(job.name)} 的自动预约">取消自动预约</button>`;
+            return `<div class="netface-auto-reservation-task"><span>${esc(status)}</span>${cancel}</div>`;
+        }).join('');
+        updateListMarkup($('netface-auto-reservation-tasks'), tasks);
+        const results = Array.from(automaticReservationResults.values(), result => `<div>${esc(result.text)}</div>`).join('');
+        updateListMarkup($('netface-auto-reservation-status'), results);
+    }
+    function clearAutomaticReservations() {
+        clearTimeout(automaticReservationTimer);
+        automaticReservationTimer = null;
+        automaticReservationSubmission = null;
+        automaticReservations.clear();
+        automaticReservationResults.clear();
+    }
+    function finishAutomaticReservation(job, result, { keepResult = true, booked = false } = {}) {
+        if (automaticReservations.get(job.key) !== job) return;
+        automaticReservations.delete(job.key);
+        if (keepResult) automaticReservationResults.set(job.key, { text: result, booked });
+        scheduleAutomaticReservationCheck();
+        renderList();
+        window.showToast?.(result);
+    }
+    function currentAutomaticReservation(job) {
+        if (automaticReservations.get(job.key) !== job) return false;
+        if (job.requestToken === state.token && job.requestToken === token()) return true;
+        clearAutomaticReservations();
+        renderList();
+        return false;
+    }
+    function scheduleAutomaticReservationCheck() {
+        clearTimeout(automaticReservationTimer);
+        automaticReservationTimer = null;
+        if (automaticReservationRunning) return;
+        let nextJob;
+        for (const job of automaticReservations.values()) {
+            if (!nextJob || job.nextCheckAt < nextJob.nextCheckAt) nextJob = job;
+        }
+        if (!nextJob) return;
+        const delay = Math.max(0, Math.min(nextJob.nextCheckAt - automaticReservationNow(), 2147483647));
+        automaticReservationTimer = setTimeout(async () => {
+            automaticReservationTimer = null;
+            const now = automaticReservationNow();
+            if (now < nextJob.opensAt) {
+                void runAutomaticReservation(nextJob, now);
+                scheduleAutomaticReservationCheck();
+                return;
+            }
+            automaticReservationRunning = true;
+            try { await runAutomaticReservation(nextJob, now); }
+            finally {
+                automaticReservationRunning = false;
+                scheduleAutomaticReservationCheck();
+            }
+        }, delay);
+    }
+    async function runAutomaticReservation(job, now) {
+        if (!currentAutomaticReservation(job)) return;
+        if (now < job.nextCheckAt) return;
+        const deadline = job.opensAt + automaticReservationWindow;
+        const expired = () => {
+            if (automaticReservationNow() < deadline) return false;
+            finishAutomaticReservation(job, job.uncertain
+                ? `${job.name} 的自动预约未确认：${job.uncertain}。请刷新核对预约状态`
+                : `${job.name} 的自动预约已结束，开放后 5 分钟内未能提交`);
+            return true;
+        };
+        if (expired()) return;
+        const retryCheck = () => { job.nextCheckAt = Math.min(automaticReservationNow() + automaticReservationPollInterval, deadline); };
+        const busy = () => state.busy || state.active || state.entering || joinPending
+            || [...entryCalls.values()].some(call => Date.now() < call.deadline);
+        const preparing = now < job.opensAt;
+        if (preparing) job.nextCheckAt = job.opensAt;
+        if (job.uncertain) {
+            try {
+                const response = await invoke('fetch-netface-events', { ticketId: job.ticketId }, job.requestToken);
+                if (!currentAutomaticReservation(job) || expired()) return;
+                const booked = model.events(response.content).find(item => item.eventId === job.eventId && item.ordered);
+                if (booked) {
+                    watchReservation(job.ticketId, booked);
+                    finishAutomaticReservation(job, `${job.name} 自动预约成功，请留意排队状态并提前进行设备检查`, { booked: true });
+                    if (visible() && state.ticketId === job.ticketId) void refresh();
+                    return;
+                }
+            } catch {}
+            if (currentAutomaticReservation(job) && !expired()) retryCheck();
+            return;
+        }
+        if (busy()) {
+            if (!preparing) retryCheck();
+            return;
+        }
+
+        const snapshot = job.preflight;
+        const preflightReady = snapshot?.revision === automaticReservationRevision
+            && performance.now() - snapshot.startedAt < automaticReservationCheckMaxAge;
+        if (!preflightReady) {
+            const revision = automaticReservationRevision;
+            const startedAt = performance.now();
+            let eligible = false;
+            try {
+                const [events, balance] = await Promise.allSettled([
+                    invoke('fetch-netface-events', { ticketId: job.ticketId }, job.requestToken),
+                    invoke('fetch-netface-balance', { ticketId: job.ticketId }, job.requestToken),
+                ]);
+                if (!currentAutomaticReservation(job) || expired()) return;
+                if (revision !== automaticReservationRevision || busy()) {
+                    if (!preparing) retryCheck();
+                    return;
+                }
+                const info = events.status === 'fulfilled' ? events.value.content : null;
+                const item = info && model.events(info).find(event => event.eventId === job.eventId);
+                const opensAt = automaticReservationStart(item);
+                if (item?.ordered) {
+                    watchReservation(job.ticketId, item);
+                    finishAutomaticReservation(job, `${job.name} 的场次已有预约`);
+                    return;
+                }
+                if (opensAt && opensAt !== job.opensAt) {
+                    finishAutomaticReservation(job, `${job.name} 的预约开放时间已变更，请重新设置`);
+                    return;
+                }
+                const status = Number(item?.status);
+                const beforeOpening = automaticReservationNow() < job.opensAt;
+                const usableStatus = status === 1 || ((preparing || beforeOpening) && status === 0 && opensAt === job.opensAt);
+                if (usableStatus && balance.status === 'fulfilled') {
+                    eligible = job.count <= reservationLimit(item, info, Number(balance.value.content?.tpNum));
+                    if (!preparing && !beforeOpening && !eligible) {
+                        finishAutomaticReservation(job, `${job.name} 的自动预约未提交，余额不足或场次资格上限已变更`);
+                        return;
+                    }
+                }
+            } catch {
+                if (!currentAutomaticReservation(job) || expired()) return;
+            }
+            if (preparing || automaticReservationNow() < job.opensAt) {
+                if (!preparing) job.nextCheckAt = job.opensAt;
+                if (eligible) job.preflight = { revision, startedAt };
+                return;
+            }
+            if (!eligible) { retryCheck(); return; }
+        }
+
+        if (automaticReservationNow() < job.opensAt) { job.nextCheckAt = job.opensAt; return; }
+        if (expired()) return;
+        if (busy()) { retryCheck(); return; }
+        automaticReservationRevision++;
+        job.submitting = true;
+        automaticReservationSubmission = job;
+        renderList();
+        try {
+            await invoke('reserve-netface', { eventId: job.eventId, tpNum: job.count }, job.requestToken);
+            if (!currentAutomaticReservation(job)) return;
+            watchReservation(job.ticketId, job.item);
+            finishAutomaticReservation(job, `${job.name} 自动预约成功，请留意排队状态并提前进行设备检查`, { booked: true });
+            if (visible() && state.ticketId === job.ticketId) void refresh();
+        } catch (error) {
+            if (!currentAutomaticReservation(job)) return;
+            job.preflight = null;
+            if (error.code === 'NETFACE_RESERVATION_NOT_OPEN') {
+                job.waitingToOpen = true;
+            } else {
+                job.uncertain = error.message || '请求结果不明';
+            }
+            if (!expired()) retryCheck();
+        } finally {
+            if (automaticReservationSubmission === job) automaticReservationSubmission = null;
+            job.submitting = false;
+            renderList();
+            updateEntryCountdowns();
+        }
+    }
+    function reserve(item, automatic = false) {
+        const opensAt = automaticReservationStart(item);
+        if (!item || item.ordered || state.stale || state.busy || automaticReservationSubmission || state.entering || state.active) return;
+        const ticketId = state.ticketId, requestToken = state.token;
+        const key = automaticReservationKey(ticketId, item.eventId);
+        if (automatic ? automaticReservations.has(key) || Number(item.status) !== 0 || opensAt <= automaticReservationNow() : Number(item.status) !== 1) return;
+        const max = reservationLimit(item, state.info, state.balance);
         if (max < 1) { message(state.balance === null ? '资格尚未获取，请刷新后再试' : '握手资格不足，请先兑换资格', true); return; }
         const star = item.starInfo || {};
         const name = star.name || star.nickname || '成员';
         const avatar = safeUrl(star.avatar) || (star.avatar && !/^[a-z]+:/i.test(star.avatar) ? safeUrl(`https://source.48.cn/${String(star.avatar).replace(/^\//, '')}`) : '');
-        modal('预约云握手', `<div class="netface-reservation-member">
+        modal(automatic ? '设置自动预约' : '预约云握手', `<div class="netface-reservation-member">
             ${avatar ? `<img class="netface-reservation-avatar" src="${esc(avatar)}" alt="">` : `<span class="netface-reservation-avatar" aria-hidden="true">${esc(name.charAt(0))}</span>`}
             <div><strong>${esc(name)}</strong><span class="netface-reservation-schedule">${esc(item.startTime || '时间待公布')}</span></div>
             </div><div class="netface-reservation-count-row"><div><label for="netface-count">使用资格次数</label><span class="netface-reservation-limit">可用 ${state.balance} 次 · 本场最多 ${max} 次</span></div>
@@ -452,7 +712,8 @@
                 <input id="netface-count" class="input-control" aria-label="使用资格次数" type="number" min="1" max="${max}" step="1" value="1">
                 <button type="button" class="netface-stepper-button" id="netface-count-plus" aria-label="增加一次资格">+</button>
             </div></div><div class="netface-reservation-summary"><span>本次互动</span><strong id="netface-reservation-time" role="status" aria-live="polite"></strong></div>
-            <button class="btn btn-primary btn-full" id="netface-confirm">确认预约</button>`);
+            ${automatic ? `<p class="netface-footnote">预约开放 ${esc(reservationTime(opensAt))}。请保持桌面端运行，到时将按所选次数使用资格并提交一次预约。</p>` : ''}
+            <button class="btn btn-primary btn-full" id="netface-confirm">${automatic ? '确认自动预约' : '确认预约'}</button>`);
         $('netface-modal').classList.add('netface-reservation-modal');
         const input = $('netface-count');
         const minus = $('netface-count-minus'), plus = $('netface-count-plus');
@@ -479,8 +740,20 @@
         $('netface-confirm').onclick = () => {
             const count = Number($('netface-count').value);
             if (!Number.isInteger(count) || count < 1 || count > max) { message(`请输入 1–${max} 的整数`, true); return; }
+            if (automatic) {
+                if (automaticReservations.has(key) || state.busy || state.entering || state.active
+                    || state.ticketId !== ticketId || !requestToken || requestToken !== state.token || requestToken !== token()) return;
+                if (opensAt <= automaticReservationNow()) { message('场次已开放，请刷新后直接预约', true); return; }
+                automaticReservations.set(key, { key, ticketId, eventId: item.eventId, item, requestToken, name, count, opensAt,
+                    nextCheckAt: opensAt - automaticReservationCheckLead });
+                automaticReservationResults.delete(key);
+                scheduleAutomaticReservationCheck();
+                closeModal();
+                renderList();
+                return;
+            }
             input.disabled = true; minus.disabled = true; plus.disabled = true;
-            void mutation('reserve-netface', { eventId: item.eventId, tpNum: count }, '预约成功，请留意排队状态').finally(() => {
+            void mutation('reserve-netface', { eventId: item.eventId, tpNum: count }, '预约成功，请留意排队状态并提前进行设备检查').finally(() => {
                 if ($('netface-count') === input) { input.disabled = false; updateCount(); }
             });
         };
@@ -504,7 +777,7 @@
             window.resetNetfaceAccountState();
             state.token = token();
         }
-        leave(); state.ticketId = id; state.info = {}; state.events = []; state.balance = null; state.stale = true; state.loaded = false; state.status = ''; state.group = '0';
+        leave(watchedReservations.size > 0); state.ticketId = id; state.info = {}; state.events = []; state.balance = null; state.stale = true; state.loaded = false; state.status = ''; state.group = '0';
         $('netface-balance').textContent = '—';
         $('netface-activity').textContent = state.tickets.find(ticket => String(ticket.ticketId) === id)?.ticketName || '正在加载活动…';
         if (clearFilters) {
@@ -736,26 +1009,94 @@
     function cancelSignalRetry() {
         clearTimeout(state.signalRetryTimer); state.signalRetryTimer = null;
     }
+    function reservationWatchTicket() {
+        return visible() && state.info.chatRoomId ? state.ticketId : watchedReservations.values().next().value?.ticketId;
+    }
+    function watchReservation(ticketId, item) {
+        if (!item?.eventId) return;
+        watchedReservations.set(item.eventId, { ticketId, item: { ...item, ordered: true } });
+        updateBackgroundWatch();
+    }
+    function removeWatchedReservation(ticketId, eventId) {
+        if (watchedReservations.get(eventId)?.ticketId === ticketId) watchedReservations.delete(eventId);
+        if (entryCalls.get(eventId)?.ticketId === ticketId) {
+            entryCalls.delete(eventId);
+            if ($('netface-modal')?.dataset.entryEvent === eventId) closeModal();
+        }
+        const key = automaticReservationKey(ticketId, eventId);
+        if (automaticReservationResults.get(key)?.booked) {
+            automaticReservationResults.delete(key);
+            renderAutomaticReservation();
+        }
+        updateBackgroundWatch();
+    }
+    function syncWatchedReservations(ticketId, events, previous, background = false) {
+        for (const item of events) {
+            const watched = previous.get(item.eventId);
+            if (watched !== watchedReservations.get(item.eventId) || (watched && watched.ticketId !== ticketId)) continue;
+            if (item.ordered && (!background || watched)) {
+                watchedReservations.set(item.eventId, { ticketId, item });
+            } else if (watched && [0, 1, '0', '1'].includes(item.status) && !(Date.now() < entryCalls.get(item.eventId)?.deadline)) {
+                removeWatchedReservation(ticketId, item.eventId);
+            }
+        }
+        updateBackgroundWatch();
+    }
+    async function refreshBackgroundReservations() {
+        if (visible() || !state.token || state.token !== token()) return;
+        const requestToken = state.token;
+        const previous = new Map(watchedReservations);
+        const tickets = new Set(Array.from(previous.values(), watched => watched.ticketId));
+        await Promise.allSettled(Array.from(tickets, async ticketId => {
+            const response = await invoke('fetch-netface-events', { ticketId }, requestToken);
+            if (requestToken === state.token && requestToken === token() && !visible()) {
+                syncWatchedReservations(ticketId, model.events(response.content), previous, true);
+            }
+        }));
+    }
+    function startNetfaceTick() {
+        if (!state.tick) state.tick = setInterval(() => { updateClock(); updateEntryCountdowns(); }, 1000);
+    }
+    function updateBackgroundWatch() {
+        if (visible() || !watchedReservations.size) {
+            clearInterval(backgroundWatchTimer); backgroundWatchTimer = null;
+        }
+        if (visible()) return;
+        if (!watchedReservations.size) {
+            clearInterval(state.tick); state.tick = null;
+            cancelSignalRetry();
+            disconnectSignals();
+            return;
+        }
+        startNetfaceTick();
+        if (!backgroundWatchTimer) backgroundWatchTimer = setInterval(refreshBackgroundReservations, 30000);
+        if (!state.signalId) scheduleSignalReconnect();
+    }
     function scheduleSignalReconnect() {
-        if (state.signalRetryTimer || state.signalId || state.active || state.entering || !visible()
-            || !state.token || state.token !== token() || !state.info.chatRoomId) return;
-        const generation = state.generation, requestToken = state.token;
+        if (state.signalRetryTimer || state.signalId || state.active || state.entering
+            || !state.token || state.token !== token() || !reservationWatchTicket()) return;
+        const requestToken = state.token;
         const delay = state.signalRetryAttempt ? Math.min(5000, 500 * 2 ** Math.min(state.signalRetryAttempt - 1, 4)) : 0;
         state.signalRetryAttempt++;
         logEvent('reconnect-scheduled', { delayMilliseconds: delay, count: state.signalRetryAttempt });
         state.signalRetryTimer = setTimeout(() => {
             state.signalRetryTimer = null;
-            if (current(generation, requestToken) && visible() && !state.signalId && !state.active && !state.entering) void connectSignals('');
+            const ticketId = reservationWatchTicket();
+            if (ticketId && requestToken === state.token && requestToken === token() && !state.signalId && !state.active && !state.entering) {
+                void connectSignals('', false, ticketId);
+            }
         }, delay);
     }
-    async function connectSignals(eventId, throwOnFailure = false) {
+    async function connectSignals(eventId, throwOnFailure = false, ticketId = state.ticketId) {
         cancelSignalRetry();
         const generation = state.generation, requestToken = state.token;
         disconnectSignals();
         const id = `netface-${generation}-${++state.signalSequence}`;
         state.signalId = id;
+        state.signalTicketId = ticketId;
+        const connectedAccount = () => state.signalId === id && requestToken === state.token && requestToken === token();
         state.signalOff.push(transport.on('netface-signal', (_event, payload) => {
-            if (payload.connectionId !== state.signalId || !current(generation, requestToken)) return;
+            if (payload.connectionId !== id || !connectedAccount()) return;
             const signal = model.signal(payload.message);
             if (signal) {
                 if (state.entering && !state.rtcReady) {
@@ -765,7 +1106,7 @@
             }
         }));
         state.signalOff.push(transport.on('netface-signal-status', (_event, payload) => {
-            if (payload.connectionId !== state.signalId || !current(generation, requestToken)) return;
+            if (payload.connectionId !== id || !connectedAccount()) return;
             logEvent('signal-status', { status: payload.status, details: payload, entering: state.entering, active: Boolean(state.active) });
             state.signalHealthy = payload.status === 'connected';
             if (state.signalHealthy) messageKeys.delete('signals');
@@ -780,13 +1121,13 @@
         try {
             if (!state.userId) {
                 const account = await invoke('login-check-token', {}, requestToken);
-                if (!current(generation, requestToken) || state.signalId !== id) return false;
+                if (!connectedAccount()) return false;
                 const userId = String(account.userInfo?.userId || '');
                 if (!/^\d+$/.test(userId)) throw new Error('无法确认当前口袋账号，请重新登录');
                 state.userId = userId;
             }
-            const result = await transport.invoke('connect-netface-signals', { connectionId: id, ticketId: state.ticketId, eventId });
-            if (!current(generation, requestToken) || state.signalId !== id) return false;
+            const result = await transport.invoke('connect-netface-signals', { connectionId: id, ticketId, eventId });
+            if (!connectedAccount()) return false;
             if (!result.success) throw new Error(result.msg);
             if (eventId && state.signalOverflow) throw new Error('实时通知过多，请重新入场');
             state.signalHealthy = true;
@@ -794,7 +1135,7 @@
             state.signalRetryAttempt = 0;
             return true;
         } catch (error) {
-            if (current(generation, requestToken) && state.signalId === id) {
+            if (connectedAccount()) {
                 disconnectSignals(); message(`实时通知暂不可用：${error.message}`, true, { key: 'signals' }); scheduleSignalReconnect();
             }
             if (throwOnFailure) throw error;
@@ -804,6 +1145,7 @@
     function disconnectSignals() {
         const id = state.signalId;
         state.signalId = '';
+        state.signalTicketId = '';
         state.signalHealthy = false;
         state.signalOff.splice(0).forEach(off => off?.());
         if (id) void transport.invoke('disconnect-netface-signals', { connectionId: id }).catch(() => {});
@@ -819,11 +1161,15 @@
         if (!state.active || !state.started || state.paused) return;
         state.expiryTimer = setTimeout(updateClock, Math.min(2147483647, Math.max(0, state.deadline + 5000 - Date.now())));
     }
-    function finishInteraction(status, release = false) {
+    function finishInteraction(status, { ended = false, release = false } = {}) {
         const active = state.active;
         if (!active) return;
         logEvent('interaction-finished', { release, remainingSeconds: state.paused ? active.remainingTime : Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000)) });
         const generation = state.generation, requestToken = state.token;
+        if (ended) {
+            removeWatchedReservation(state.ticketId, active.eventId);
+            if (automaticReservationResults.delete(automaticReservationKey(state.ticketId, active.eventId))) renderAutomaticReservation();
+        }
         stopRtc(); state.active = null; state.status = status; state.rtcStatus = status;
         message(status); void connectSignals('');
         if (release && !state.busy && !state.ending) {
@@ -841,14 +1187,18 @@
     function receiveEntryCall(signal, receivedAt = Date.now()) {
         const eventId = String(signal.eventId || signal.sourceId || '');
         if (!state.userId || String(signal.targetId || '') !== state.userId || state.active?.eventId === eventId) return;
-        const item = state.events.find(event => event.eventId === eventId && event.ordered);
+        const listed = state.events.find(event => event.eventId === eventId && event.ordered);
+        const watched = watchedReservations.get(eventId);
+        const ticketId = listed ? state.ticketId : watched?.ticketId;
+        const item = listed || watched?.item;
         if (!item || (item.reservationId && signal.reservationId && String(item.reservationId) !== String(signal.reservationId))) return;
         const previous = entryCalls.get(eventId);
         const signalTime = Number(signal.signTime) || 0;
         if (previous && (!signalTime || signalTime <= previous.signalTime || !previous.expired)) return;
-        entryCalls.set(eventId, { deadline: receivedAt + 15000, receivedAt, item: { ...item }, signalTime, expired: false, prompted: false });
+        const called = { ...item, status: 3 };
+        entryCalls.set(eventId, { ticketId, deadline: receivedAt + 15000, receivedAt, item: called, signalTime, expired: false, prompted: false });
         logEvent('entry-call', { eventId, durationSeconds: 15 });
-        item.status = 3;
+        if (listed) listed.status = 3;
         renderList();
         window.showToast?.(`${item.starInfo?.name || '成员'}的云握手可以入场了，请在 15 秒内进入`);
         updateEntryCountdowns();
@@ -856,7 +1206,8 @@
     function updateEntryCountdowns() {
         let changed = false;
         for (const [eventId, call] of entryCalls) {
-            const item = state.events.find(event => event.eventId === eventId && event.ordered);
+            const listed = call.ticketId === state.ticketId && state.events.find(event => event.eventId === eventId && event.ordered);
+            const item = listed || watchedReservations.get(eventId)?.item;
             if (!item || state.active?.eventId === eventId) {
                 entryCalls.delete(eventId);
                 if ($('netface-modal')?.dataset.entryEvent === eventId) closeModal();
@@ -865,14 +1216,23 @@
             const seconds = Math.max(0, Math.ceil((call.deadline - Date.now()) / 1000));
             if (!seconds && !call.expired) {
                 logEvent('entry-expired', { eventId, remainingSeconds: 0 });
-                call.expired = true; item.status = 5; changed = true;
+                call.expired = true;
+                if (listed) { listed.status = 5; changed = true; }
                 if ($('netface-modal')?.dataset.entryEvent === eventId) closeModal();
             }
             if (!call.expired && !call.prompted && !state.active && !state.entering && !state.busy && !$('netface-modal')?.dataset.entryEvent) {
                 call.prompted = true;
                 modal('轮到你入场了', `<p><strong>${esc(item.starInfo?.name || item.starInfo?.nickname || '成员')}</strong>的云握手可以入场了。</p><p><strong data-entry-countdown="${esc(eventId)}">${seconds}秒后失效</strong>，请及时进入房间。</p><button type="button" class="btn btn-primary btn-full" id="netface-entry-confirm">进入房间</button>`);
                 $('netface-modal').dataset.entryEvent = eventId;
-                $('netface-entry-confirm').onclick = () => join(state.events.find(event => event.eventId === eventId));
+                $('netface-entry-confirm').onclick = () => {
+                    const enter = () => {
+                        if (entryCalls.get(eventId) !== call || Date.now() >= call.deadline || !visible()) return;
+                        if (state.ticketId !== call.ticketId) selectActivity(call.ticketId, { clearFilters: true });
+                        if (state.ticketId === call.ticketId) void join(call.item, call);
+                    };
+                    if (visible()) enter();
+                    else window.switchView('netface', null, enter);
+                };
             }
             document.querySelectorAll('[data-entry-countdown]').forEach(el => {
                 if (el.dataset.entryCountdown === eventId) el.textContent = `${seconds}秒后失效`;
@@ -885,6 +1245,14 @@
             session: state.active ? { eventId: state.active.eventId, reservationId: state.active.reservationId,
                 userId: state.active.userId, started: state.started, paused: state.paused, deadline: state.deadline } : null });
         if (signal.messageType === 'NETFACE_NEXT_FANS') { receiveEntryCall(signal, receivedAt); return; }
+        if (signal.messageType === 'NETFACE_END' || signal.messageType === 'NETFACE_KICKUSER') {
+            const eventId = String(signal.eventId || signal.sourceId || '');
+            const watched = watchedReservations.get(eventId);
+            if (watched && state.active?.eventId !== eventId && state.userId && String(signal.targetId || '') === state.userId
+                && (!signal.reservationId || !watched.item.reservationId || String(signal.reservationId) === String(watched.item.reservationId))) {
+                removeWatchedReservation(watched.ticketId, eventId);
+            }
+        }
         if (!state.active) { void refresh(); return; }
         const sourceId = signal.sourceId || signal.eventId;
         if (sourceId && String(sourceId) !== String(state.active.eventId)) return;
@@ -911,7 +1279,7 @@
         } else if (signal.messageType === 'NETFACE_END' || signal.messageType === 'NETFACE_KICKUSER') {
             if (String(signal.targetId || '') === '0') return;
             logEvent('interaction-control', { messageType: signal.messageType });
-            finishInteraction(signal.messageType === 'NETFACE_END' ? '互动已结束' : '工作人员已结束本次互动');
+            finishInteraction(signal.messageType === 'NETFACE_END' ? '互动已结束' : '工作人员已结束本次互动', { ended: true });
             return;
         } else return;
         if (signalTime) state.lastSignalTime = signalTime;
@@ -928,14 +1296,15 @@
     function updateClock() {
         if (!state.active || !$('netface-call-status')) return;
         if (state.started && !state.paused && Date.now() >= state.deadline + 5000) {
-            finishInteraction('互动时间已到，已停止音视频', true); return;
+            finishInteraction('互动时间已到，已停止音视频', { ended: true, release: true }); return;
         }
         const remaining = state.paused ? Number(state.active.remainingTime || 0) : Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
         if (state.started && !state.paused && remaining === 0) syncAudio();
         $('netface-call-status').textContent = `${state.rtcStatus}${state.started ? ` · 剩余 ${Math.ceil(remaining)} 秒` : ''}`;
     }
-    async function join(item) {
-        if (!item?.ordered || state.stale || state.busy || state.entering || joinPending || state.active || ![3, 4, 5].includes(Number(item.status))) return;
+    async function join(item, call) {
+        const confirmedCall = call && entryCalls.get(item?.eventId) === call && Date.now() < call.deadline;
+        if (!item?.ordered || (state.stale && !confirmedCall) || state.busy || state.entering || joinPending || state.active || ![3, 4, 5].includes(Number(item.status))) return;
         joinPending = true;
         state.entering = true; state.rtcReady = false; state.pendingSignals = []; state.signalOverflow = false; renderList(); closeModal();
         const generation = state.generation, requestToken = state.token;
@@ -1120,6 +1489,8 @@
         try {
             await invoke('quit-netface', { eventId });
             if (!current(generation, requestToken) || state.active !== active) return false;
+            removeWatchedReservation(state.ticketId, eventId);
+            automaticReservationResults.delete(automaticReservationKey(state.ticketId, eventId));
             stopRtc(); state.active = null;
             state.status = '已离开云握手';
             message(state.status); void connectSignals(''); void refresh();
@@ -1133,21 +1504,33 @@
         }
         finally { if (current(generation, requestToken)) { state.busy = false; renderList(); } }
     }
-    function leave() {
+    function leave(keepSignals = false) {
         logEvent('page-leave');
-        clearInterval(state.timer); clearInterval(state.tick); state.timer = null; state.tick = null;
-        cancelSignalRetry(); state.signalRetryAttempt = 0;
-        disconnectSignals(); closeModal(); entryCalls.clear(); state.generation++; state.loading = false;
+        clearInterval(state.timer); state.timer = null;
+        if (!keepSignals) {
+            clearInterval(state.tick); state.tick = null;
+            clearInterval(backgroundWatchTimer); backgroundWatchTimer = null;
+            cancelSignalRetry(); state.signalRetryAttempt = 0;
+            disconnectSignals(); entryCalls.clear();
+        }
+        const entryEvent = $('netface-modal')?.dataset.entryEvent;
+        if (keepSignals && entryCalls.has(entryEvent)) entryCalls.get(entryEvent).prompted = false;
+        closeModal(); state.generation++; state.loading = false;
         messageKeys.clear(); lastToast = { text: '', time: 0 };
     }
     window.beforeLeaveNetfaceView = (next, mode) => {
         if (state.entering || joinPending || state.busy) { message('正在处理云握手请求，请稍候'); return false; }
         if (state.active) { void quit(true).then(ok => { if (ok) window.switchView(next, mode); }); return false; }
-        leave(); return true;
+        leave(watchedReservations.size > 0);
+        setTimeout(updateBackgroundWatch, 0);
+        return true;
     };
     window.resetNetfaceAccountState = () => {
         logEvent('account-reset');
         searchNames.clear();
+        clearAutomaticReservations();
+        automaticReservationClock = null;
+        watchedReservations.clear();
         stopRtc(); state.active = null; leave(); state.token = ''; state.userId = ''; state.info = {}; state.events = []; state.balance = null;
         state.stale = true; state.loaded = false; state.status = ''; state.busy = false; state.entering = false;
         state.tickets = []; state.ticketsLoaded = false; state.ticketId = '0';
@@ -1166,15 +1549,17 @@
         void window.YayaMemberDataStore?.loadMemberData().catch(error => console.warn('[netface] member data unavailable', error));
         clearInterval(state.timer); clearInterval(state.tick);
         state.timer = setInterval(() => {
-            if (state.token !== token()) { stopRtc(); state.active = null; leave(); window.enterNetfaceView(); return; }
+            if (state.token !== token()) { window.enterNetfaceView(); return; }
             void refresh();
         }, 10000);
-        state.tick = setInterval(() => { updateClock(); updateEntryCountdowns(); }, 1000);
+        state.tick = null;
+        startNetfaceTick();
+        updateBackgroundWatch();
     };
     window.openNetfaceActivityById = ticketId => selectActivity(ticketId, { clearFilters: true });
     window.addEventListener('member-data-loaded', () => { if (visible()) renderList(); });
     window.addEventListener('online', () => {
-        if (visible() && !state.signalId && !state.active && !state.entering) { cancelSignalRetry(); state.signalRetryAttempt = 0; scheduleSignalReconnect(); }
+        if (!state.signalId && !state.active && !state.entering && reservationWatchTicket()) { cancelSignalRetry(); state.signalRetryAttempt = 0; scheduleSignalReconnect(); }
     });
-    window.addEventListener('beforeunload', () => { stopRtc(); leave(); });
+    window.addEventListener('beforeunload', () => { clearAutomaticReservations(); stopRtc(); leave(); });
 })();

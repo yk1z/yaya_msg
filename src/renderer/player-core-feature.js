@@ -885,6 +885,10 @@
         }
 
         function configurePlayerLayout(mode) {
+            const onlineWrapper = document.getElementById('current-live-online-wrapper');
+            const onlineCount = document.getElementById('current-live-online');
+            if (onlineWrapper) onlineWrapper.style.display = mode === 'live' ? 'flex' : 'none';
+            if (onlineCount && mode !== 'live') onlineCount.textContent = '--';
             const splitLayout = document.getElementById('player-split-layout');
             const timelineWrapper = document.getElementById('danmu-timeline-wrapper');
             const liveDanmuWrapper = document.getElementById('live-danmu-list-wrapper');
@@ -1038,7 +1042,7 @@
             if (rankArrow) rankArrow.style.transform = 'rotate(0deg)';
         }
 
-        function updatePlayerMeta(item, mode = '') {
+        function updatePlayerMeta(item) {
             const memberName = item.userInfo?.nickname || item.nickname;
             if (memberName && window.desktop?.isLiveWindow) window.setDetachedLiveWindowTitle?.(memberName);
             const authorEl = document.getElementById('current-live-author');
@@ -1073,9 +1077,7 @@
             if (titleContainer) titleContainer.textContent = window.YayaRendererUtils.t(item.title || item.liveTitle || '直播/回放');
             if (dateContainer) dateContainer.textContent = window.YayaRendererUtils.t(dateLabel || '未知');
             if (timeContainer) timeContainer.textContent = window.YayaRendererUtils.t(timeLabel || '未知');
-            const onlineWrapper = document.getElementById('current-live-online-wrapper');
             const onlineCount = document.getElementById('current-live-online');
-            if (onlineWrapper) onlineWrapper.style.display = mode === 'live' ? 'flex' : 'none';
             if (onlineCount) onlineCount.textContent = '--';
         }
 
@@ -1138,7 +1140,7 @@
             playerView.style.display = 'flex';
         }
 
-        async function playLiveStream(item, mode) {
+        async function playLiveStream(item, mode, { isCurrent = () => true } = {}) {
             if (typeof setCurrentPlayingItem === 'function') {
                 setCurrentPlayingItem(item);
             }
@@ -1162,7 +1164,7 @@
                 playerRankButton.style.display = (mode === 'live' || mode === 'vod') ? 'inline-flex' : 'none';
             }
 
-            updatePlayerMeta(item, mode);
+            updatePlayerMeta(item);
             syncMediaDeepLink(item, mode);
 
             const announcementBar = ensureAnnouncementBar(comboWrapper, playerArea);
@@ -1192,13 +1194,14 @@
                     : await fetchPocketAPI('/live/api/v1/live/getLiveOne', JSON.stringify({
                         liveId: item.liveId
                     }));
+                if (!isCurrent()) return;
 
                 if (res && (res.status === 200 || res.success) && res.content) {
                     const hydratedItem = mergeLiveResponseMeta(item, res.content);
                     if (typeof setCurrentPlayingItem === 'function') {
                         setCurrentPlayingItem(hydratedItem);
                     }
-                    updatePlayerMeta(hydratedItem, mode);
+                    updatePlayerMeta(hydratedItem);
                     const streamUrl = isMeet48 ? getMeet48StreamUrl(res.content) : res.content.playStreamPath;
                     if (!streamUrl) {
                         showToast('无法获取流地址');
@@ -1242,10 +1245,12 @@
                         try {
                             const secureUrl = danmuUrl.replace(/^http:\/\//i, 'https://');
                             const danmuText = await fetchDanmuNative(secureUrl);
+                            if (!isCurrent()) return;
                             danmuData = parsePocketDanmu(danmuText);
                         } catch (e) { window.YayaRendererUtils.reportIgnoredError(e, 'src/renderer/player-core-feature.js'); }
                     }
 
+                    if (!isCurrent()) return;
                     if (typeof renderDanmuListUI === 'function') {
                         renderDanmuListUI(danmuData);
                     }
@@ -1254,13 +1259,15 @@
                         || hydratedItem.chatroomId
                         || hydratedItem.roomId;
                     await startPlayer(streamUrl, title, isLive, chatroomId, danmuData, {
-                        liveId: res.content.liveId || hydratedItem.liveId || item.liveId
+                        liveId: res.content.liveId || hydratedItem.liveId || item.liveId,
+                        isCurrent
                     });
                 } else {
                     showToast(res?.msg || res?.message || '无法获取流地址');
                     backToLiveList();
                 }
             } catch (err) {
+                if (!isCurrent()) return;
                 showToast('播放失败');
                 backToLiveList();
             }
@@ -1270,11 +1277,15 @@
             const {
                 clearAuxPanels = false,
                 autoRecoveryAttempt = 0,
-                liveId = ''
+                liveId = '',
+                isCurrent = () => true
             } = options || {};
             url = normalizePlaybackUrl(url);
+            const replayId = String(liveId || '').trim();
+            const rememberReplay = Boolean(replayId && !isLiveContent && window.desktop && window.desktop.platform !== 'web');
             destroyPlayers({ clearTimeline: isLiveContent, clearAuxPanels });
             const startRevision = playerStartRevision;
+            const isCurrentStart = () => startRevision === playerStartRevision && isCurrent();
             const container = document.getElementById('live-player-container');
             if (!container) return;
 
@@ -1288,24 +1299,26 @@
                     url = await ipcRenderer.invoke('start-live-proxy', liveProxyPayload);
                     await new Promise(resolve => setTimeout(resolve, 1000));
                 } catch (error) {
-                    if (startRevision !== playerStartRevision) return;
+                    if (!isCurrentStart()) return;
                     const nextAttempt = Math.max(0, Number(autoRecoveryAttempt) || 0) + 1;
                     const retryDelay = getLiveReconnectDelay(nextAttempt);
                     container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">直播连接失败，${Math.ceil(retryDelay / 1000)} 秒后自动重试…</div>`;
                     console.warn(`[ArtPlayer 直播] 连接失败，准备自动重试 #${nextAttempt}:`, error);
                     pendingLiveReconnectTimer = setTimeout(() => {
                         pendingLiveReconnectTimer = null;
-                        if (!isLivePlayerViewOpen()) return;
+                        if (!isCurrentStart() || !isLivePlayerViewOpen()) return;
                         startPlayer(sourceUrl, title, true, chatroomId, vodDanmuData, {
                             clearAuxPanels: false,
                             autoRecoveryAttempt: nextAttempt,
-                            liveId
+                            liveId,
+                            isCurrent
                         });
                     }, retryDelay);
                     return;
                 }
             }
 
+            if (!isCurrentStart()) return;
             container.innerHTML = '<div class="artplayer-app"></div>';
             let playbackType = '';
             try {
@@ -1314,9 +1327,9 @@
                 }
                 if (window.Artplayer) Artplayer.CONTEXTMENU = false;
                 playbackType = await detectMediaPlaybackType(url);
-                if (startRevision !== playerStartRevision) return;
+                if (!isCurrentStart()) return;
             } catch (error) {
-                if (startRevision !== playerStartRevision) return;
+                if (!isCurrentStart()) return;
                 if (!isLiveContent) throw error;
                 const nextAttempt = Math.max(0, Number(autoRecoveryAttempt) || 0) + 1;
                 const retryDelay = getLiveReconnectDelay(nextAttempt);
@@ -1324,11 +1337,12 @@
                 console.warn(`[ArtPlayer 直播] 资源加载失败，准备自动重试 #${nextAttempt}:`, error);
                 pendingLiveReconnectTimer = setTimeout(() => {
                     pendingLiveReconnectTimer = null;
-                    if (!isLivePlayerViewOpen()) return;
+                    if (!isCurrentStart() || !isLivePlayerViewOpen()) return;
                     startPlayer(sourceUrl, title, true, chatroomId, vodDanmuData, {
                         clearAuxPanels: false,
                         autoRecoveryAttempt: nextAttempt,
-                        liveId
+                        liveId,
+                        isCurrent
                     });
                 }, retryDelay);
                 return;
@@ -1365,6 +1379,8 @@
                 title,
                 isLive: isLiveContent,
                 autoplay: isLiveContent,
+                autoPlayback: rememberReplay,
+                ...(rememberReplay ? { id: `yaya-replay:${replayId}` } : {}),
                 theme: '#FF8EBF',
                 autoSize: false,
                 fullscreen: true,
@@ -1641,17 +1657,19 @@
                 console.warn(`[ArtPlayer 直播] 播放器启动失败，准备自动重试 #${nextAttempt}:`, error);
                 pendingLiveReconnectTimer = setTimeout(() => {
                     pendingLiveReconnectTimer = null;
-                    if (!isLivePlayerViewOpen()) return;
+                    if (!isCurrentStart() || !isLivePlayerViewOpen()) return;
                     startPlayer(sourceUrl, title, true, chatroomId, vodDanmuData, {
                         clearAuxPanels: false,
                         autoRecoveryAttempt: nextAttempt,
-                        liveId
+                        liveId,
+                        isCurrent
                     });
                 }, retryDelay);
                 return;
             }
 
             setArt(nextArt);
+            if (!isLiveContent) nextArt.yayaReplayMediaSession = window.YayaReplayMediaSession?.attach(nextArt.video, title);
 
             const updateDanmukuEmitterCopy = () => {
                 const input = nextArt.template?.$player?.querySelector?.('.artplayer-plugin-danmuku .apd-input');
@@ -1734,6 +1752,7 @@
             }
 
             if (currentArt && currentArt.destroy) {
+                currentArt.yayaReplayMediaSession?.destroy();
                 if (typeof currentArt.yayaLiveCleanup === 'function') {
                     currentArt.yayaLiveCleanup();
                     currentArt.yayaLiveCleanup = null;

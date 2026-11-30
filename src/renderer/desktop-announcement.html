@@ -1,0 +1,34 @@
+    <div id="global-announcement-modal" class="announcement-modal" onclick="if(event.target===this) closeAnnouncement()">
+        <div id="announcement-box" class="announcement-box">
+            <div class="announcement-header">
+                <div class="announcement-header-copy">
+                    <div id="notice-header-text" class="announcement-header-text">
+                        说点什么
+                    </div>
+                </div>
+            </div>
+
+            <div class="announcement-body yklz-scroll">
+                <div id="notice-title" class="announcement-title">
+                    公告
+                </div>
+
+                <div id="notice-img-container" class="announcement-image-container">
+                    <img id="notice-image" src="" alt="Notice" class="announcement-image">
+                    <span id="notice-img-placeholder" class="announcement-image-placeholder"></span>
+                </div>
+
+                <div id="notice-full-text" class="announcement-text">
+                </div>
+            </div>
+
+            <div class="announcement-footer">
+                <button id="notice-detail-btn" class="yklz-btn announcement-btn-secondary" style="display: none;">
+                    查看详情
+                </button>
+                <button class="yklz-btn announcement-btn-primary" onclick="closeAnnouncement()">
+                    我知道了
+                </button>
+            </div>
+        </div>
+    </div>

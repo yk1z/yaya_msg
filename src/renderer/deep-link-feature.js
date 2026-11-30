@@ -5,15 +5,17 @@
     let waitingForLogin = null;
     let queued = null;
     let applyingRoute = false;
-    function switchTo(view, mode) {
+    function switchTo(...args) {
         applyingRoute = true;
-        try { window.switchView(view, mode); } finally { applyingRoute = false; }
+        try { window.switchView(...args); } finally { applyingRoute = false; }
     }
     const loginViews = new Set(['fetch', 'flip', 'send-flip', 'profile', 'performance', 'photos', 'room-album',
         'member-dynamic', 'member-weibo', 'trip', 'room-radio', 'invoice', 'private-messages', 'followed-rooms', 'community', 'netface']);
     const notify = message => { if (typeof window.showToast === 'function') window.showToast(message); };
     async function navigate(route) {
         const request = ++revision;
+        const isCurrent = () => request === revision;
+        const notifyOpenFailure = () => { if (isCurrent()) notify('打开链接失败，请稍后重试'); };
         waitingForLogin = null;
         if (loginViews.has(route.view) && !window.getAppToken?.()) {
             waitingForLogin = route;
@@ -22,15 +24,28 @@
             return;
         }
         try {
+            if (route.action === 'melee-week') {
+                switchTo(route.view, route.mode, () => {
+                    if (isCurrent()) void window.openMeleeWeekRank(route.id);
+                });
+                return;
+            }
+            if (route.action === 'media') {
+                switchTo(route.view, route.mode, async () => {
+                    if (!isCurrent()) return;
+                    try {
+                        await window.playLiveStream({ liveId: route.id, userInfo: { nickname: '直播/回放' }, title: '直播/回放', startTime: 0, ctime: 0 }, route.mode, { isCurrent });
+                    } catch (_) { notifyOpenFailure(); }
+                });
+                return;
+            }
             if (['room', 'album', 'voice'].includes(route.action)) {
                 try { await window.YayaMemberDataStore?.loadMemberData(); } catch (_) {                                                           }
                 if (request !== revision) return;
             }
             if (route.action === 'send') window.suppressNextFlipMemberAutofocus = true;
             switchTo(route.view, route.mode);
-            if (route.action === 'media') {
-                await window.playLiveStream({ liveId: route.id, userInfo: { nickname: '直播/回放' }, title: '直播/回放', startTime: 0, ctime: 0 }, route.mode);
-            } else if (route.action === 'room') {
+            if (route.action === 'room') {
                 if (!window.openFollowedRoomByChannelId(route.id)) {
                     const response = await ipc.invoke('fetch-pocket-api', {
                         path: '/im/api/v1/im/team/room/info', postData: JSON.stringify({ channelId: route.id })
@@ -57,12 +72,12 @@
                 const actions = { message: 'openPrivateMessageDetail', album: 'openRoomAlbumByChannelId', stage: 'openPerformanceById',
                     post: 'openMemberDynamicById', weibo: 'openMemberWeiboById', profile: 'openProfileById', trip: 'openTripById',
                     send: 'openFlipSendByMemberId', nft: 'openMemberPhotosById', community: 'openCommunityTopic',
-                    'melee-week': 'openMeleeWeekRank', 'netface-activity': 'openNetfaceActivityById' };
+                    'netface-activity': 'openNetfaceActivityById' };
                 const handler = window[actions[route.action]];
                 if (typeof handler === 'function') await handler(route.id);
                 else notify('当前版本暂不能打开该详情页');
             }
-        } catch (_) { if (request === revision) notify('打开链接失败，请稍后重试'); }
+        } catch (_) { notifyOpenFailure(); }
     }
     function ready() {
         if (!window.__appStartupComplete) return;

@@ -347,8 +347,8 @@
         });
         const { activateMediaPlaybackPage, closeAllModalOverlays } = appNavigation;
 
-        function switchView(viewName, mode = null) {
-            return appNavigation.navigate(viewName, mode);
+        function switchView(viewName, mode = null, onEntered) {
+            return appNavigation.navigate(viewName, mode, onEntered);
         }
 
         appNavigation.install(switchView);

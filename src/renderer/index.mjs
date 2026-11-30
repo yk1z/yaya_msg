@@ -16,7 +16,6 @@ import './nim-chatroom-feature.js';
 import './danmu-timeline-feature.js';
 import './analysis-feature.js';
 import './flip-analysis-feature.js';
-import './melee-rank-feature.js';
 import './flip-feature.js';
 import './live-tools-feature.js';
 import './replay-download-feature.js';
@@ -30,7 +29,6 @@ import './room-flip-user-feature.js';
 import './archive-flip-user-feature.js';
 import '../common/message-room-filter.js';
 import './followed-chat-feature.js';
-import './announcement-feature.js';
 import './avatar-cache-feature.js';
 import './private-message-formatters-feature.js';
 

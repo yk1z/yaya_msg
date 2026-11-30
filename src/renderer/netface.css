@@ -28,6 +28,10 @@
 .netface-heading { margin-bottom: 18px; }
 #netface-activity { margin: 0; color: var(--nf-text); font-size: 21px; font-weight: 650; line-height: 1.4; }
 .netface-summary { padding: 17px 22px; border: 1px solid var(--nf-border); border-radius: 14px; background: var(--nf-surface); flex-wrap: wrap; }
+.netface-auto-reservation { display: grid; gap: 8px; margin-top: 10px; padding: 8px 14px; border: 1px solid var(--nf-border); border-radius: 10px; background: var(--nf-surface); color: var(--nf-text); font-size: 13px; }
+.netface-auto-reservation[hidden], #netface-auto-reservation-tasks:empty, #netface-auto-reservation-status:empty { display: none; }
+#netface-auto-reservation-tasks, #netface-auto-reservation-status { display: grid; gap: 8px; }
+.netface-auto-reservation-task { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .netface-balance-block { display: flex; align-items: center; gap: 18px; }
 .netface-label { color: var(--nf-secondary); font-size: 13px; }
 .netface-balance-block > div { display: flex; align-items: center; gap: 7px; }

@@ -481,13 +481,18 @@ const MEDIA_DOWNLOAD_IDLE_MS = 60_000;
 const mediaDownloadSessions = new Map();
 
 async function resolveMediaDownload({ filename, dlType, subFolder }) {
-    if (!['media', 'flip'].includes(dlType)) throw new Error('下载类型无效');
+    if (!['media', 'flip', 'voice', 'message-video', 'message-image'].includes(dlType)) throw new Error('下载类型无效');
     const fileName = safeFileName(filename, '');
     const extension = path.extname(fileName);
-    if (!/^\.(?:png|jpe?g|gif|webp|bmp|avif|mp3|mp4|m4a|aac|wav|webm|mov)$/i.test(extension)) {
+    const audio = /^\.(?:mp3|m4a|aac|wav|amr|ogg|opus|flac|webm)$/i.test(extension);
+    const video = /^\.(?:mp4|mov|webm)$/i.test(extension);
+    const image = /^\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(extension);
+    const supported = dlType === 'message-video' ? video : dlType === 'message-image' ? image : audio || (dlType !== 'voice' && (image || video));
+    if (!supported) {
         throw new Error('不支持保存此文件类型');
     }
-    const configuredDir = getSettingValue(`yaya_path_${dlType}`).value;
+    const pathType = dlType.startsWith('message-') ? 'voice' : dlType;
+    const configuredDir = getSettingValue(`yaya_path_${pathType}`).value;
     if (typeof configuredDir !== 'string' || !path.isAbsolute(configuredDir)) {
         throw new Error('请在设置中选择有效的下载目录');
     }

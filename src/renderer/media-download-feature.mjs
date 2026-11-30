@@ -2,20 +2,93 @@ import { readStoredStringSetting } from './app-preferences.mjs';
 import { showToast } from './renderer-dialogs.mjs';
 
 const MEDIA_DOWNLOAD_CHUNK_SIZE = 1024 * 1024;
+const MEDIA_HEADER_SIZE = 64;
+const voiceExtensionsByMimeType = new Map([
+    ['audio/aac', 'aac'], ['audio/aacp', 'aac'], ['audio/mpeg', 'mp3'], ['audio/mp4', 'm4a'], ['audio/x-m4a', 'm4a'],
+    ['audio/wav', 'wav'], ['audio/x-wav', 'wav'], ['audio/ogg', 'ogg'], ['audio/opus', 'opus'], ['audio/amr', 'amr'],
+    ['audio/flac', 'flac'], ['audio/webm', 'webm']
+]);
+const imageExtensionsByMimeType = new Map([
+    ['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/gif', 'gif'], ['image/webp', 'webp'],
+    ['image/bmp', 'bmp'], ['image/x-ms-bmp', 'bmp'], ['image/avif', 'avif']
+]);
 
-async function saveDesktopMedia(response, downloads, metadata) {
+function getVoiceFilename(filename, header, contentType) {
+    const signature = String.fromCharCode(...header);
+    let extension;
+    if (header[0] === 0xff && (header[1] & 0xf6) === 0xf0 && header.length >= 7 && ((header[2] & 0x3c) >> 2) <= 12) {
+        extension = 'aac';
+    } else if (signature.startsWith('ID3') || (header[0] === 0xff && (header[1] & 0xe0) === 0xe0 && (header[1] & 0x06) !== 0)) {
+        extension = 'mp3';
+    } else if (signature.startsWith('ftyp', 4)) {
+        extension = 'm4a';
+    } else if (signature.startsWith('RIFF') && signature.startsWith('WAVE', 8)) {
+        extension = 'wav';
+    } else if (signature.startsWith('OggS')) {
+        extension = signature.includes('OpusHead') ? 'opus' : 'ogg';
+    } else if (signature.startsWith('#!AMR')) {
+        extension = 'amr';
+    } else if (signature.startsWith('fLaC')) {
+        extension = 'flac';
+    } else {
+        extension = voiceExtensionsByMimeType.get(String(contentType || '').split(';')[0].trim().toLowerCase());
+    }
+    return extension ? filename.replace(/\.[a-z0-9]+$/i, '') + `.${extension}` : filename;
+}
+
+function getImageFilename(filename, header, contentType) {
+    const signature = String.fromCharCode(...header);
+    let extension;
+    if (header[0] === 0x89 && signature.startsWith('PNG\r\n\x1a\n', 1)) {
+        extension = 'png';
+    } else if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+        extension = 'jpg';
+    } else if (/^GIF8[79]a/.test(signature)) {
+        extension = 'gif';
+    } else if (signature.startsWith('RIFF') && signature.startsWith('WEBP', 8)) {
+        extension = 'webp';
+    } else if (signature.startsWith('BM')) {
+        extension = 'bmp';
+    } else if (signature.startsWith('ftyp', 4) && /avi[fs]/.test(signature.slice(8))) {
+        extension = 'avif';
+    } else {
+        extension = imageExtensionsByMimeType.get(String(contentType || '').split(';')[0].trim().toLowerCase());
+    }
+    return extension ? filename.replace(/\.[a-z0-9]+$/i, '') + `.${extension}` : filename;
+}
+
+async function saveDesktopMedia(response, downloads, metadata, detectFilename) {
     if (!response.body) throw new Error('下载文件为空');
     const reader = response.body.getReader();
     let id;
     try {
-        ({ id } = await downloads.begin({ ...metadata, contentLength: response.headers.get('content-length') }));
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
+        const buffered = [];
+        let next;
+        let filename = metadata.filename;
+        if (detectFilename) {
+            const header = new Uint8Array(MEDIA_HEADER_SIZE);
+            let length = 0;
+            while (length < header.length) {
+                next = await reader.read();
+                if (next.done) break;
+                buffered.push(next.value);
+                const portion = next.value.subarray(0, header.length - length);
+                header.set(portion, length);
+                length += portion.length;
+            }
+            filename = detectFilename(filename, header.subarray(0, length), response.headers.get('content-type'));
+        }
+        ({ id } = await downloads.begin({ ...metadata, filename, contentLength: response.headers.get('content-length') }));
+        const append = async value => {
             for (let offset = 0; offset < value.length; offset += MEDIA_DOWNLOAD_CHUNK_SIZE) {
                 const bytes = value.slice(offset, offset + MEDIA_DOWNLOAD_CHUNK_SIZE);
                 await downloads.append({ id, bytes });
             }
+        };
+        for (const chunk of buffered) await append(chunk);
+        while (!next?.done) {
+            next = await reader.read();
+            if (!next.done) await append(next.value);
         }
         await downloads.finish({ id });
     } catch (error) {
@@ -68,12 +141,19 @@ export async function downloadMediaFileIconMode(url, filename, btnElement, origi
             response = await fetchDownloadMedia(proxyUrl);
         }
 
-        const customPath = readStoredStringSetting(`yaya_path_${dlType}`, '');
+        const pathType = dlType.startsWith('message-') ? 'voice' : dlType;
+        const customPath = readStoredStringSetting(`yaya_path_${pathType}`, '');
+        const voice = dlType === 'voice' || (dlType === 'flip' && /\.mp3$/i.test(filename));
+        const detectFilename = dlType === 'message-image' ? getImageFilename : voice ? getVoiceFilename : null;
 
         if (customPath && window.desktop?.mediaDownloads) {
-            await saveDesktopMedia(response, window.desktop.mediaDownloads, { filename, dlType, subFolder });
+            await saveDesktopMedia(response, window.desktop.mediaDownloads, { filename, dlType, subFolder }, detectFilename);
         } else {
             const blob = await response.blob();
+            if (detectFilename) {
+                const header = new Uint8Array(await blob.slice(0, MEDIA_HEADER_SIZE).arrayBuffer());
+                filename = detectFilename(filename, header, blob.type);
+            }
             const blobUrl = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.style.display = 'none';

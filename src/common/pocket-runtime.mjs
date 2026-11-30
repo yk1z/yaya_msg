@@ -490,6 +490,39 @@ async function postPocketContent(url, payload, options = {}) {
     return apiError(response, errorMessage);
 }
 
+const BROWSER_FORBIDDEN_HEADER_NAMES = new Set([
+    'host',
+    'user-agent',
+    'accept-language',
+    'origin',
+    'referer',
+    'cookie'
+]);
+
+function isBrowserFetchRuntime() {
+    return typeof window !== 'undefined' && typeof document !== 'undefined';
+}
+
+function buildRuntimeFetchInit(headers, extra = {}) {
+    if (!isBrowserFetchRuntime()) {
+        return headers ? { headers, ...extra } : { ...extra };
+    }
+    const cleanHeaders = {};
+    if (headers && typeof headers === 'object') {
+        for (const [key, value] of Object.entries(headers)) {
+            if (value == null || BROWSER_FORBIDDEN_HEADER_NAMES.has(key.toLowerCase())) continue;
+            cleanHeaders[key] = value;
+        }
+    }
+    return {
+        mode: 'cors',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        ...(Object.keys(cleanHeaders).length ? { headers: cleanHeaders } : {}),
+        ...extra
+    };
+}
+
 function parseJsonPreservingLargeNumbers(text) {
     const fixed = String(text || '').replace(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, value => (
         /^-?\d{15,}$/.test(value) ? JSON.stringify(value) : value
@@ -516,12 +549,11 @@ async function postJson(url, payload, headers, options = {}) {
         requestBody = requestBody.replace(JSON.stringify(marker), value);
     });
     try {
-        response = await fetch(url, {
+        response = await fetch(url, buildRuntimeFetchInit(headers, {
             method: 'POST',
-            headers,
             body: requestBody,
             ...(controller ? { signal: controller.signal } : {})
-        });
+        }));
         text = await response.text();
         if (typeof options.onResponse === 'function') {
             try { options.onResponse({ status: response.status, headers: response.headers?.entries
@@ -529,11 +561,18 @@ async function postJson(url, payload, headers, options = {}) {
         }
     } catch (error) {
         if (controller?.signal.aborted) {
-            throw new Error(options.timeoutMessage || '口袋 API 请求超时，请稍后重试', { cause: error });
+            const timeoutError = new Error(options.timeoutMessage || '口袋 API 请求超时，请稍后重试', { cause: error });
+            timeoutError.isTimeout = true;
+            throw timeoutError;
         }
         throw error;
     } finally {
         if (timeoutId) clearTimeout(timeoutId);
+    }
+    if (isBrowserFetchRuntime() && (response.status === 403 || response.status === 405 || response.status === 429 || response.status >= 500)) {
+        const httpError = new Error(`口袋直连返回 HTTP ${response.status}`);
+        httpError.httpStatus = response.status;
+        throw httpError;
     }
     let data = null;
     if (text) {
@@ -552,7 +591,12 @@ async function postJson(url, payload, headers, options = {}) {
 
 async function getText(url, headers) {
     if (new URL(url).hostname === 'pocketapi.48.cn') headers = applyPocketClientHeaders(headers);
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, buildRuntimeFetchInit(headers));
+    if (isBrowserFetchRuntime() && !response.ok) {
+        const httpError = new Error(`HTTP ${response.status}`);
+        httpError.httpStatus = response.status;
+        throw httpError;
+    }
     return response.text();
 }
 
@@ -877,19 +921,25 @@ async function deletePrivateMessage({ token, pa, msgId }) {
     if (typeof msgId === 'number' && !Number.isSafeInteger(msgId)) {
         return { success: false, msg: '消息 ID 精度异常，请重新打开会话后再删除' };
     }
-    const normalizedMsgId = String(msgId || '').trim();
+    const normalizedMsgId = typeof msgId === 'string' || typeof msgId === 'number' ? String(msgId || '').trim() : '';
     if (!normalizedMsgId) return { success: false, msg: '缺少消息 ID' };
 
-    return postPocketContent(
-        'https://pocketapi.48.cn/message/api/v1/user/message/delete/msg',
-        { msgId: normalizedMsgId },
-        {
-            token,
-            pa,
-            headersFactory: createPocketAndroidHeaders,
-            errorMessage: '删除私信失败'
+    try {
+        const response = await postJson(
+            'https://pocketapi.48.cn/message/api/v1/user/message/delete/msg',
+            { msgId: normalizedMsgId },
+            createPocketAndroidHeaders(token, pa)
+        );
+        if (response.status === 200 && response.data?.status === 200) {
+            return { success: true, content: response.data.content, data: response.data };
         }
-    );
+        if (response.status >= 500 || (response.status === 200 && response.data?.status == null)) {
+            return { success: false, uncertain: true };
+        }
+        return apiError(response, '删除私信失败');
+    } catch {
+        return { success: false, uncertain: true };
+    }
 }
 
 async function sendPrivateMessageReply({ token, pa, targetUserId, text, messageType = 'TEXT', image = null }) {
@@ -1400,6 +1450,10 @@ async function fetchOpenLiveParticipantsUncached({ token, pa, liveId, pageId = '
             }
         } catch (_) {
         }
+    }
+
+    if (isBrowserFetchRuntime()) {
+        return { success: false, directUnsupported: true, msg: '需要服务端获取参与成员' };
     }
 
     const normalizedPageId = String(pageId || normalizedLiveId).trim();
@@ -2384,9 +2438,15 @@ async function fetchFlipCustomIndexV1({ token, pa, memberId }) {
 
 async function fetchInvoiceTips({ token } = {}) {
     if (!token) return missingToken();
-    const response = await fetch('https://pocketapi.48.cn/invoice/api/v1/invoice/tips', {
-        headers: applyPocketClientHeaders(createInvoiceHeaders())
-    });
+    const response = await fetch(
+        'https://pocketapi.48.cn/invoice/api/v1/invoice/tips',
+        buildRuntimeFetchInit(applyPocketClientHeaders(createInvoiceHeaders()))
+    );
+    if (isBrowserFetchRuntime() && !response.ok) {
+        const httpError = new Error(`HTTP ${response.status}`);
+        httpError.httpStatus = response.status;
+        throw httpError;
+    }
     const text = await response.text();
     const data = text ? JSON.parse(text) : null;
     if (response.status === 200 && data?.status === 200) {

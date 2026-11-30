@@ -1,628 +1,436 @@
 (function () {
     const { escapeHtml } = window.YayaRendererUtils;
-    const MEMBER_DATA_URL = 'https://data.gnz.hk/members.json';
-    const EARLIEST_KNOWN_WEEK_RANK_ID = 17;
-    const WEEK_QUERY_CONCURRENCY = 6;
+    const archiveUrl = 'https://gnz.hk/src/web/gift-week/history.json';
+    const referenceWeek = 431;
+    const referenceStart = Date.UTC(2026, 10, 16);
+    const weekMs = 7 * 86400000;
+    const weekRequests = new Map();
+    const labels = { contributions: '成员周榜', week: '全团前七', history: '历次上榜' };
+    let officialPeriodsRequest;
+    let archiveRequest;
+    let view;
+    let mode = 'contributions';
+    let weekId = '';
+    let member;
+    let revision = 0;
+    let searchRevision = 0;
 
-    let membersPromise = null;
-    let rankPagePromise = null;
-    let allRankWeeksPromise = null;
-    const weekRankCache = new Map();
-    let selectedMember = null;
-    let currentMeleeRankMode = 'person';
-    let initialized = false;
-    let defaultModeApplied = false;
-
-    function getEl(id) {
-        return document.getElementById(id);
+    function validWeekId(value) {
+        return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
     }
 
-    function normalize(value) {
-        return String(value || '').trim().toLowerCase();
+    function validProfileId(value) {
+        return /^[1-9]\d{0,31}$/.test(String(value));
     }
 
-    function getPinyinInitials(value) {
-        return String(value || '')
-            .replace(/([A-Z])/g, ' $1')
-            .trim()
-            .split(/\s+/)
-            .map(part => part.charAt(0))
-            .join('')
-            .toLowerCase();
+    async function readRank(channel, payload, key) {
+        const { success, content } = await window.desktop.ipcRenderer.invoke(channel, payload) || {};
+        if (!success || !Array.isArray(content?.[key])) throw new Error(`无法读取 ${key}`);
+        return content[key];
     }
 
-    function normalizeSourceUrl(value) {
-        const raw = String(value || '').trim();
-        if (!raw) return './icon.png';
-        if (/^https?:\/\//i.test(raw)) return raw;
-        return raw.startsWith('/') ? `https://source.48.cn${raw}` : `https://source.48.cn/${raw}`;
-    }
-
-    function pad2(value) {
-        return String(value).padStart(2, '0');
-    }
-
-    function parseLatestWeekStart(weekName) {
-        const match = String(weekName || '').match(/(\d{1,2})月(\d{1,2})日/);
-        if (!match) return null;
-
-        const now = new Date();
-        let year = now.getFullYear();
-        let start = new Date(year, Number(match[1]) - 1, Number(match[2]));
-
-        if (start.getTime() - now.getTime() > 100 * 24 * 60 * 60 * 1000) {
-            year -= 1;
-            start = new Date(year, Number(match[1]) - 1, Number(match[2]));
-        }
-
-        return start;
-    }
-
-    function formatWeekRange(startDate) {
-        const start = new Date(startDate);
-        const end = new Date(startDate);
-        end.setDate(start.getDate() + 6);
-        const startText = `${start.getFullYear()}年${pad2(start.getMonth() + 1)}月${pad2(start.getDate())}日`;
-        const endText = `${pad2(end.getMonth() + 1)}月${pad2(end.getDate())}日`;
-        return `${startText}-${endText}`;
-    }
-
-    function inferWeekName(latestStart, offsetWeeks, fallback) {
-        if (!latestStart) return fallback;
-        const start = new Date(latestStart);
-        start.setDate(start.getDate() - offsetWeeks * 7);
-        return formatWeekRange(start);
-    }
-
-    function normalizeKnownWeekName(weekName, latestStart, offsetWeeks, fallback) {
-        if (!latestStart) return weekName || fallback;
-        return inferWeekName(latestStart, offsetWeeks, fallback);
-    }
-
-    function showToastSafe(message) {
-        if (typeof window.showToast === 'function') {
-            window.showToast(message);
-        }
-    }
-
-    function getIpcRenderer() {
-        return window.ipcRenderer || (window.desktop && window.desktop.ipcRenderer) || null;
-    }
-
-    async function invokePocket(channel, payload = {}) {
-        const ipc = getIpcRenderer();
-        if (!ipc || typeof ipc.invoke !== 'function') {
-            throw new Error('当前环境不支持调用口袋接口');
-        }
-        return ipc.invoke(channel, payload);
-    }
-
-    function setMeta(html) {
-        const meta = getEl('melee-rank-meta');
-        if (meta) meta.innerHTML = html;
-    }
-
-    function setResult(html) {
-        const result = getEl('melee-rank-result');
-        if (result) result.innerHTML = html;
-    }
-
-    function showDefaultPersonMeleePrompt() {
-        setMeleeRankMode('person');
-        setMeta('');
-        setResult('<div class="empty-state">请选择成员后查询</div>');
-    }
-
-    function setMeleeRankMode(mode) {
-        currentMeleeRankMode = mode;
-        const button = getEl('btn-query-person-melee-rank');
-        if (button) {
-            button.textContent = window.YayaRendererUtils.t(mode === 'person' ? '成员榜' : '总榜');
-            button.classList.toggle('active', mode === 'person');
-        }
-    }
-
-    function setQueryLoading(loading) {
-        const button = getEl('btn-query-melee-rank');
-        if (!button) return;
-        button.disabled = !!loading;
-        button.textContent = window.YayaRendererUtils.t(loading ? '查询中' : '查询');
-    }
-
-    function setPersonMeleeLoading(loading) {
-        const button = getEl('btn-query-person-melee-rank');
-        if (!button) return;
-        button.disabled = !!loading;
-        button.textContent = window.YayaRendererUtils.t(loading ? '读取中' : (currentMeleeRankMode === 'person' ? '成员榜' : '总榜'));
-    }
-
-    async function queryMeleeRankCurrentMode() {
-        if (currentMeleeRankMode === 'person') {
-            await queryPersonMeleeRankData();
-        } else {
-            await queryMeleeRankData();
-        }
-    }
-
-    async function toggleMeleeRankMode() {
-        if (currentMeleeRankMode === 'person') {
-            await restoreMeleeWeekCards();
-            return;
-        }
-
-        setMeleeRankMode('person');
-        const member = await resolveInputMember();
-        if (member && member.id) {
-            await queryPersonMeleeRankData();
-        } else {
-            setResult('<div class="empty-state">请选择成员后查看贡献榜</div>');
-        }
-    }
-
-    async function loadMembers() {
-        if (window.YayaMemberDataStore) return window.YayaMemberDataStore.loadMemberData();
-        if (!membersPromise) {
-            membersPromise = fetch(`${MEMBER_DATA_URL}?t=${Date.now()}`)
-                .then(res => {
-                    if (!res.ok) throw new Error(`成员数据加载失败: HTTP ${res.status}`);
-                    return res.json();
-                })
-                .then(data => Array.isArray(data) ? data : (data.roomId || []));
-        }
-        return membersPromise;
-    }
-
-    async function loadRankPage() {
-        if (!rankPagePromise) {
-            rankPagePromise = invokePocket('fetch-melee-rank-page', {})
-                .then(result => {
-                    if (!result || !result.success) {
-                        throw new Error(result?.msg || '读取乱斗榜失败');
-                    }
-                    return result.content || {};
-                });
-        }
-        return rankPagePromise;
-    }
-
-    async function loadAllRankWeeks() {
-        if (!allRankWeeksPromise) {
-            allRankWeeksPromise = loadRankPage().then(content => {
-                const knownWeeks = Array.isArray(content.weekRankList) ? content.weekRankList : [];
-                const latestWeek = knownWeeks.reduce((latest, week) => {
-                    if (!latest) return week;
-                    return Number(week.weekRankId || 0) > Number(latest.weekRankId || 0) ? week : latest;
-                }, null);
-                const latestRankId = Number(latestWeek?.weekRankId || 0);
-                if (!latestRankId) return knownWeeks;
-
-                const latestStart = parseLatestWeekStart(latestWeek.weekRankName);
-                const knownById = new Map(knownWeeks.map(week => [Number(week.weekRankId), week]));
-                const weeks = [];
-
-                for (let rankId = latestRankId; rankId >= EARLIEST_KNOWN_WEEK_RANK_ID; rankId--) {
-                    const known = knownById.get(rankId);
-                    const offsetWeeks = latestRankId - rankId;
-                    weeks.push({
-                        weekRankId: rankId,
-                        weekRankName: normalizeKnownWeekName(
-                            known?.weekRankName,
-                            latestStart,
-                            offsetWeeks,
-                            `rankId ${rankId}`
-                        )
-                    });
-                }
-
-                return weeks;
+    function officialPeriods() {
+        return officialPeriodsRequest ||= readRank('fetch-melee-rank-page', {}, 'weekRankList')
+            .then(rows => rows.filter(row => validWeekId(row.weekRankId))
+                .map(row => ({ id: String(row.weekRankId), label: row.weekRankName, recent: true }))
+                .sort((a, b) => Number(b.id) - Number(a.id)))
+            .catch(error => {
+                officialPeriodsRequest = undefined;
+                throw error;
             });
-        }
-        return allRankWeeksPromise;
     }
 
-    async function loadWeekRank(rankId) {
-        const key = String(rankId || '');
-        if (!key) throw new Error('缺少 rankId');
-        if (!weekRankCache.has(key)) {
-            weekRankCache.set(key, invokePocket('fetch-melee-week-rank', { rankId: Number(rankId) })
-                .then(result => {
-                    if (!result || !result.success) {
-                        throw new Error(result?.msg || '读取周榜失败');
-                    }
-                    return result.content || {};
+    function archivedPeriods() {
+        return archiveRequest ||= fetch(archiveUrl, { credentials: 'omit', signal: AbortSignal.timeout(10000) })
+            .then(response => {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.json();
+            })
+            .then(({ weeks }) => {
+                if (!weeks || typeof weeks !== 'object') throw new Error('无法读取历史归档');
+                return Object.entries(weeks)
+                    .filter(([id, value]) => validWeekId(id) && Array.isArray(value?.rows))
+                    .map(([id, value]) => ({ id, label: value.label, archived: value.rows }));
+            })
+            .catch(error => {
+                archiveRequest = undefined;
+                throw error;
+            });
+    }
+
+    async function loadPeriods() {
+        const [archive, official] = await Promise.allSettled([archivedPeriods(), officialPeriods()]);
+        const periods = new Map((archive.value || []).map(period => [period.id, period]));
+        for (const period of official.value || []) {
+            periods.set(period.id, { ...periods.get(period.id), ...period });
+        }
+        return {
+            sorted: [...periods.values()].sort((a, b) => Number(b.id) - Number(a.id)),
+            archiveMissing: archive.status === 'rejected'
+        };
+    }
+
+    function officialWeek(id) {
+        if (!weekRequests.has(id)) {
+            weekRequests.set(id, readRank('fetch-melee-week-rank', { rankId: Number(id) }, 'rankUserList')
+                .catch(error => {
+                    weekRequests.delete(id);
+                    throw error;
                 }));
         }
-        return weekRankCache.get(key);
+        return weekRequests.get(id);
     }
 
-    function formatWeekChips(weeks) {
-        if (!Array.isArray(weeks) || !weeks.length) return '';
-        const visibleWeeks = weeks.slice(0, 18);
-        const hiddenCount = Math.max(0, weeks.length - visibleWeeks.length);
-        return `
-            <div class="melee-week-chips">
-                ${visibleWeeks.map(week => `
-                    <span class="melee-week-chip">${escapeHtml(week.weekRankName || `rankId ${week.weekRankId}`)}</span>
-                `).join('')}
-                ${hiddenCount ? `<span class="melee-week-chip">还有 ${hiddenCount} 期历史周榜</span>` : ''}
-            </div>
-        `;
+    function loadWeek({ id, archived, recent }) {
+        if (!recent && archived) return archived;
+        return officialWeek(id).catch(error => {
+            if (archived) return archived;
+            throw error;
+        });
     }
 
-    async function refreshRankPageMeta() {
+    function periodLabel({ id, label }) {
+        const estimate = new Date(referenceStart + (Number(id) - referenceWeek) * weekMs);
+        const archived = /^(\d{4})-(\d{2})-(\d{2}) [–-] (\d{2})-(\d{2})/.exec(label || '');
+        const recent = /^(\d{1,2})月(\d{1,2})日\s*[-–]\s*(\d{1,2})月(\d{1,2})日$/.exec(label || '');
+        if (label && !archived && !recent) return label;
+        if (Number.isNaN(estimate.getTime()) && !archived) return label || '';
+        const estimatedYear = estimate.getUTCFullYear();
+        const estimatedEnd = new Date(estimate.getTime() + weekMs - 86400000);
+        const [month, day, endMonth, endDay] = archived ? archived.slice(2).map(Number)
+            : recent ? recent.slice(1).map(Number)
+                : [estimate.getUTCMonth() + 1, estimate.getUTCDate(), estimatedEnd.getUTCMonth() + 1, estimatedEnd.getUTCDate()];
+        let year = archived ? Number(archived[1]) : estimatedYear;
+        if (recent) {
+            const difference = Date.UTC(estimatedYear, month - 1, day) - estimate.getTime();
+            if (Math.abs(difference) > 182 * 86400000) year -= Math.sign(difference);
+        }
+        const endYear = endMonth < month ? `${year + 1}年 ` : '';
+        return `${year}年 ${month}月${day}日-${endYear}${endMonth}月${endDay}日`;
+    }
+
+    function assetUrl(value) {
+        if (typeof value !== 'string' || !value.trim()) return '';
         try {
-            const content = await loadRankPage();
-            const weeks = await loadAllRankWeeks();
-            setMeta('');
-            renderWeekCards(weeks);
-        } catch (error) {
-            setMeta(`<span style="color:#ff4d4f;">${escapeHtml(error.message || '读取周榜失败')}</span>`);
+            const url = new URL(value, 'https://source.48.cn/');
+            if (url.protocol === 'https:' && (url.hostname === '48.cn' || url.hostname.endsWith('.48.cn'))
+                && !url.username && !url.password) return url.href;
+        } catch {
         }
+        return '';
     }
 
-    function renderWeekCards(weeks) {
-        setMeleeRankMode('total');
-        if (!Array.isArray(weeks) || !weeks.length) {
-            setResult('<div class="empty-state">没有读取到历史周榜</div>');
-            return;
-        }
-
-        setResult(`
-            <div class="melee-week-card-grid">
-                ${weeks.map((week, index) => renderWeekCard(week, index)).join('')}
-            </div>
-        `);
+    function personName(user) {
+        return user?.nickname || user?.realNickName || user?.starName || '';
     }
 
-    function renderWeekCard(week, index) {
-        const isLatest = index === 0;
-        return `
-            <button class="melee-week-card" onclick="openMeleeWeekRank('${escapeHtml(week.weekRankId)}')">
-                <span class="melee-week-card-kicker">${isLatest ? '最新周榜' : `第 ${escapeHtml(index + 1)} 期`}</span>
-                <span class="melee-week-card-title">${escapeHtml(week.weekRankName || `rankId ${week.weekRankId}`)}</span>
-            </button>
-        `;
+    function personCell(user, { isMember = false, period, rank } = {}) {
+        const name = String((isMember && user?.starName) || personName(user)).trim();
+        if (!name) return '<td>—</td>';
+        const id = String(user.userId || user.id || '');
+        const hasProfile = name !== '匿名用户' && validProfileId(id);
+        const lookup = name !== '匿名用户' && !isMember && !hasProfile && period && validWeekId(rank);
+        const tag = hasProfile || lookup ? 'button' : 'div';
+        const avatar = assetUrl(user.avatar);
+        const logo = isMember ? assetUrl(user.seineTeamLogo || user.teamLogo) : '';
+        const attributes = tag === 'button' ? ` type="button" data-profile-name="${escapeHtml(name)}" aria-haspopup="dialog"${hasProfile
+            ? ` data-profile-id="${id}"${isMember ? ' data-profile-member' : ''}`
+            : ` data-profile-week="${period.id}" data-profile-rank="${rank}"`}` : '';
+        return `<td><${tag} class="week-person${isMember ? ' week-member' : ''}"${attributes}>
+            <span class="week-avatar" aria-hidden="true">${escapeHtml(Array.from(name)[0])}${avatar
+                ? `<img src="${escapeHtml(avatar)}" alt="" loading="lazy">` : ''}</span>
+            <span class="week-person-info">
+                <span class="week-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+                ${hasProfile && !isMember ? `<small class="week-user-id">${id}</small>` : ''}
+                ${logo ? `<img class="week-team" src="${escapeHtml(logo)}" alt="队伍标识" loading="lazy">` : ''}
+            </span>
+        </${tag}></td>`;
     }
 
-    async function openMeleeWeekRank(rankId) {
-        try {
-            setMeleeRankMode('total');
-            const weeks = await loadAllRankWeeks();
-            const week = weeks.find(item => String(item.weekRankId) === String(rankId)) || { weekRankId: rankId };
-            const rankName = week.weekRankName || `rankId ${rankId}`;
-            setResult(`<div class="empty-state">正在读取 ${escapeHtml(rankName)}...</div>`);
-
-            const content = await loadWeekRank(rankId);
-            const list = content.rankUserList || [];
-            setResult(`
-                <div class="melee-rank-detail-bar">
-                    <button class="btn btn-secondary" onclick="restoreMeleeWeekCards()">返回</button>
-                    <div class="melee-rank-detail-heading">
-                        <div class="melee-rank-detail-title">${escapeHtml(rankName)}</div>
-                    </div>
-                    <div class="melee-rank-detail-spacer"></div>
-                </div>
-                <div class="melee-rank-list">
-                    ${list.length ? list.map(item => renderRankCard(item, rankName, rankId)).join('') : '<div class="empty-state">这一期没有榜单数据</div>'}
-                </div>
-            `);
-        } catch (error) {
-            setResult(`<div class="empty-state">读取周榜失败：${escapeHtml(error.message || '未知错误')}</div>`);
-        }
+    function rankValue(value) {
+        return value != null && Number.isFinite(Number(value)) ? Number(value).toLocaleString('zh-CN', { useGrouping: false }) : '—';
     }
 
-    async function restoreMeleeWeekCards() {
-        try {
-            const weeks = await loadAllRankWeeks();
-            renderWeekCards(weeks);
-        } catch (error) {
-            setResult(`<div class="empty-state">恢复周榜列表失败：${escapeHtml(error.message || '未知错误')}</div>`);
-        }
-    }
-
-    function memberMatches(member, keyword) {
-        const lowerKeyword = String(keyword || '').toLowerCase();
-        const matchName = String(member.ownerName || '').includes(keyword);
-        const pinyin = String(member.pinyin || '');
-        const matchPinyin = pinyin.toLowerCase().includes(lowerKeyword);
-        const initials = getPinyinInitials(pinyin);
-        const matchInitials = String(initials).toLowerCase().includes(lowerKeyword);
-        return matchName || matchPinyin || matchInitials;
-    }
-
-    async function handleMeleeRankMemberInput(keyword) {
-        const box = getEl('melee-rank-suggestions');
-        if (!box) return;
-        const text = String(keyword || '').trim();
-        if (!text) {
-            box.style.display = 'none';
-            return;
-        }
-
-        try {
-            const members = await loadMembers();
-            const matches = members.filter(member => memberMatches(member, text));
-            if (typeof memberSortLogic === 'function') {
-                matches.sort(memberSortLogic);
-            }
-            if (!matches.length) {
-                box.style.display = 'none';
-                return;
-            }
-
-            box.innerHTML = matches.slice(0, 10).map(member => {
-                const isInactive = member.isInGroup === false;
-                const baseStyle = isInactive ? 'opacity:0.6; color:#999;' : '';
-                const colorStyle = typeof getTeamStyle === 'function'
-                    ? (getTeamStyle(member.team || member.groupName, isInactive) || '')
-                    : '';
-                const memberId = member.id || member.userId || member.memberId || '';
-                const memberName = member.ownerName || member.nickname || '';
-                return `
-                    <div class="suggestion-item"
-                        onclick="selectMeleeRankMember('${escapeHtml(memberId)}', '${escapeHtml(memberName)}')"
-                        style="display:flex; justify-content:space-between; align-items:center;">
-                        <span style="font-weight:bold; ${baseStyle}">${escapeHtml(member.ownerName || member.nickname || '未知成员')}</span>
-                        <span class="team-tag" style="${baseStyle} ${colorStyle}">${escapeHtml(member.team || member.groupName || '')}</span>
-                    </div>
-                `;
-            }).join('');
-            box.style.display = 'block';
-        } catch (error) {
-            console.warn('鸡腿数据成员搜索失败:', error);
-            box.style.display = 'none';
-        }
-    }
-
-    function selectMeleeRankMember(memberId, name) {
-        selectedMember = {
-            id: String(memberId || '').trim(),
-            name: String(name || '').trim()
+    function renderTable(rows, period) {
+        const columns = {
+            contributions: '<th class="week-rank">排名</th><th>送礼用户</th>',
+            week: '<th class="week-rank">排名</th><th class="week-member-column">成员</th><th>榜首用户</th>',
+            history: '<th class="week-period">期数</th><th class="week-rank">排名</th><th>榜首用户</th>'
         };
-        const input = getEl('melee-rank-member-input');
-        const idInput = getEl('melee-rank-member-id');
-        const box = getEl('melee-rank-suggestions');
-        if (input) input.value = selectedMember.name;
-        if (idInput) idInput.value = selectedMember.id;
-        if (box) box.style.display = 'none';
+        view.head.innerHTML = `<tr>${columns[mode]}<th class="week-score">鸡腿</th></tr>`;
+        view.body.innerHTML = rows.map(entry => {
+            const rank = `<td class="week-rank">${rankValue(entry.rankNum)}</td>`;
+            const users = mode === 'contributions' ? personCell(entry.userInfo)
+                : personCell(entry.topUserInfo, { period: entry.period || period, rank: entry.rankNum });
+            const score = rankValue(mode === 'contributions' ? entry.totalCharm : entry.melee);
+            let cells = rank + users;
+            if (mode === 'week') cells = rank + personCell(entry.baseUserInfo, { isMember: true }) + users;
+            if (mode === 'history') {
+                cells = `<td><button type="button" class="week-period-link" data-week-id="${entry.period.id}">
+                    第 ${entry.period.id} 期<small>${escapeHtml(periodLabel(entry.period))}</small>
+                </button></td>${cells}`;
+            }
+            return `<tr>${cells}<td class="week-score">${score}</td></tr>`;
+        }).join('');
     }
 
-    async function resolveInputMember() {
-        const input = getEl('melee-rank-member-input');
-        const idInput = getEl('melee-rank-member-id');
-        const explicitId = String(idInput?.value || '').trim();
-        const keyword = String(input?.value || '').trim();
+    function showStatus(message, retry = false) {
+        view.message.hidden = !message;
+        view.status.textContent = message;
+        view.retry.hidden = !retry;
+        view.table.hidden = Boolean(message);
+    }
 
-        if (selectedMember && selectedMember.id) return selectedMember;
-        if (explicitId) {
-            return { id: explicitId, name: keyword || explicitId };
+    function setSummary(text = '') {
+        view.summary.textContent = text;
+        view.summary.hidden = !text;
+    }
+
+    async function showWeekly(current) {
+        const { sorted } = await loadPeriods();
+        if (!current()) return;
+        let period = sorted.find(entry => entry.id === weekId);
+        if (!period && validWeekId(weekId)) {
+            period = { id: weekId };
+            sorted.push(period);
+            sorted.sort((a, b) => Number(b.id) - Number(a.id));
         }
-        if (!keyword) return null;
-
-        const members = await loadMembers();
-        const exact = members.find(member => String(member.ownerName || '') === keyword)
-            || members.find(member => normalize(member.ownerName).includes(normalize(keyword)));
-        if (!exact) return null;
-
-        return {
-            id: String(exact.id || exact.userId || exact.memberId || '').trim(),
-            name: exact.ownerName || exact.nickname || keyword
-        };
+        period ||= sorted[0];
+        if (!period) throw new Error('没有可用的期数');
+        weekId = period.id;
+        view.picker.replaceChildren(...sorted.map(entry => new Option(`第 ${entry.id} 期 · ${periodLabel(entry)}`, entry.id)));
+        view.picker.value = weekId;
+        view.picker.disabled = false;
+        const rows = await loadWeek(period);
+        if (!current()) return;
+        renderTable(rows, period);
+        showStatus(rows.length ? '' : '这一期暂无排名');
     }
 
-    function renderRankCard(item, rankName, keyPrefix) {
-        const base = item.baseUserInfo || {};
-        const top = item.topUserInfo || {};
-        const rankNum = item.rankNum || '--';
-        const melee = String(Number(item.melee || 0));
-        const starName = base.nickname || base.starName || '未知成员';
-        const topUser = top.nickname || '匿名用户';
-        return `
-            <div class="melee-rank-card" data-rank-key="${escapeHtml(`${keyPrefix}-${rankNum}`)}">
-                <div class="melee-rank-num">${escapeHtml(rankNum)}</div>
-                <div style="min-width:0;">
-                    <div class="melee-rank-title">${escapeHtml(starName)}</div>
-                    <div class="melee-rank-sub">榜首用户：${escapeHtml(topUser)}</div>
-                </div>
-                <div class="melee-rank-value">${escapeHtml(melee)}</div>
-            </div>
-        `;
+    async function showContributions(current, selection) {
+        const [rows, periods] = await Promise.all([
+            readRank('fetch-person-melee-rank-page', { resId: selection.id }, 'charmInfo'),
+            officialPeriods().catch(() => [])
+        ]);
+        if (!current()) return;
+        const total = rows.reduce((sum, row) => sum + (Number(row.totalCharm) || 0), 0);
+        const period = periods[0] ? periodLabel(periods[0]) : '';
+        setSummary([period && `统计周期 ${period}`, `总鸡腿数 ${rankValue(total)}`].filter(Boolean).join(' · '));
+        renderTable(rows);
+        showStatus(rows.length ? '' : '该成员暂无贡献榜记录');
     }
 
-    function renderPersonMeleeCard(item) {
-        const user = item.userInfo || {};
-        const rankNum = item.rankNum || '--';
-        const totalCharm = String(Number(item.totalCharm || 0));
-        const nickname = user.nickname || user.realNickName || '匿名用户';
-        const userId = String(user.userId || user.id || '').trim();
-        const hasUserProfile = /^[1-9]\d{0,31}$/.test(userId);
-        const userProfile = hasUserProfile
-            ? `<button type="button" class="melee-rank-profile-id" title="查看用户主页">ID ${userId}</button>`
-            : '';
-        const userDetails = [userProfile, item.privacy ? '隐私用户' : ''].filter(Boolean).join(' · ');
-        const avatar = normalizeSourceUrl(user.avatar);
-        return `
-            <div class="melee-rank-card melee-person-rank-card" data-rank-key="person-${escapeHtml(rankNum)}"${hasUserProfile ? ` data-melee-profile-id="${userId}"` : ''}>
-                <div class="melee-rank-num">${escapeHtml(rankNum)}</div>
-                <img class="melee-person-avatar" src="${escapeHtml(avatar)}" alt="${escapeHtml(nickname)}" loading="lazy" onerror="this.src='./icon.png'">
-                <div style="min-width:0;">
-                    <div class="melee-rank-title">${escapeHtml(nickname)}</div>
-                    ${userDetails ? `<div class="melee-rank-sub">${userDetails}</div>` : ''}
-                </div>
-                <div class="melee-rank-value">${escapeHtml(totalCharm)}</div>
-            </div>
-        `;
-    }
-
-    async function scanWeeksForMember(weeks, member) {
+    async function showHistory(current, selection) {
+        const { sorted, archiveMissing } = await loadPeriods();
+        if (!sorted.length) throw new Error('没有可用的期数');
         const hits = [];
         let cursor = 0;
-        let completed = 0;
-
-        async function runWorker() {
-            while (cursor < weeks.length) {
-                const week = weeks[cursor];
-                cursor += 1;
-
+        let unavailable = 0;
+        await Promise.all(Array.from({ length: Math.min(3, sorted.length) }, async () => {
+            while (current() && cursor < sorted.length) {
+                const period = sorted[cursor++];
                 try {
-                    const result = await invokePocket('fetch-melee-week-rank', { rankId: week.weekRankId });
-                    if (result && result.success) {
-                        const list = result.content?.rankUserList || [];
-                        const hit = list.find(item => {
-                            const base = item.baseUserInfo || {};
-                            return String(base.userId || '') === member.id || String(base.nickname || '').includes(member.name);
-                        });
-                        if (hit) {
-                            hits.push({ week, item: hit });
-                        }
-                    }
-                } finally {
-                    completed += 1;
-                    if (completed === weeks.length || completed % 12 === 0) {
-                        setResult(`<div class="empty-state">正在查询历史周榜... ${completed}/${weeks.length}</div>`);
-                    }
+                    const rows = await loadWeek(period);
+                    const match = rows.find(row => String(row.baseUserInfo?.userId || '') === selection.id);
+                    if (match) hits.push({ ...match, period });
+                } catch {
+                    unavailable++;
                 }
             }
-        }
-
-        const workerCount = Math.min(WEEK_QUERY_CONCURRENCY, weeks.length);
-        await Promise.all(Array.from({ length: workerCount }, runWorker));
-        return hits.sort((a, b) => Number(b.week.weekRankId || 0) - Number(a.week.weekRankId || 0));
+        }));
+        if (!current()) return;
+        if (unavailable === sorted.length) throw new Error('没有读取到历史榜单');
+        hits.sort((a, b) => Number(b.period.id) - Number(a.period.id));
+        const ranks = hits.map(row => Number(row.rankNum)).filter(rank => Number.isFinite(rank) && rank > 0);
+        setSummary([selection.name, `上榜 ${hits.length} 次`, ranks.length && `最高第 ${Math.min(...ranks)} 名`,
+            unavailable && `${unavailable} 期暂未读取`, archiveMissing && '历史归档暂未读取'].filter(Boolean).join(' · '));
+        renderTable(hits);
+        showStatus(hits.length ? '' : '已读取期数中未找到上榜记录', !hits.length && (archiveMissing || unavailable > 0));
     }
 
-    async function queryMeleeRankData() {
+    async function refreshView() {
+        const request = ++revision;
+        const current = () => request === revision;
+        setSummary();
+        if (mode !== 'week' && !member) {
+            showStatus('请选择成员');
+            return;
+        }
+        showStatus(`正在读取${labels[mode]}…`);
         try {
-            setQueryLoading(true);
-            const member = await resolveInputMember();
-            if (!member || !member.id) {
-                showToastSafe('请先搜索并选择成员');
-                setResult('<div class="empty-state">请先搜索并选择成员</div>');
-                return;
-            }
-
-            setMeleeRankMode('total');
-            setResult('<div class="empty-state">正在整理历史周榜...</div>');
-            const weeks = await loadAllRankWeeks();
-            const hits = await scanWeeksForMember(weeks, member);
-
-            if (!hits.length) {
-                setResult(`
-                    <div class="melee-rank-summary">
-                        <div class="melee-rank-stat"><span>查询成员</span><b>${escapeHtml(member.name)}</b></div>
-                        <div class="melee-rank-stat"><span>历史周榜</span><b>${weeks.length} 期</b></div>
-                        <div class="melee-rank-stat"><span>命中结果</span><b>0</b></div>
-                    </div>
-                    <div class="empty-state">历史 ${weeks.length} 期周榜未找到 ${escapeHtml(member.name)}</div>
-                `);
-                return;
-            }
-
-            const best = hits.reduce((acc, row) => {
-                if (!acc) return row;
-                return Number(row.item.rankNum || 999) < Number(acc.item.rankNum || 999) ? row : acc;
-            }, null);
-
-            setResult(`
-                <div class="melee-rank-summary">
-                    <div class="melee-rank-stat"><span>查询成员</span><b>${escapeHtml(member.name)}</b></div>
-                    <div class="melee-rank-stat"><span>历史周榜</span><b>${weeks.length} 期</b></div>
-                    <div class="melee-rank-stat"><span>命中次数</span><b>${hits.length}</b></div>
-                    <div class="melee-rank-stat"><span>最好排名</span><b>第 ${escapeHtml(best?.item?.rankNum || '--')} 名</b></div>
-                </div>
-                <div class="melee-rank-list">
-                    ${hits.map(row => renderRankCard(row.item, row.week.weekRankName || `rankId ${row.week.weekRankId}`, row.week.weekRankId)).join('')}
-                </div>
-            `);
-        } catch (error) {
-            setResult(`<div class="empty-state">查询失败：${escapeHtml(error.message || '未知错误')}</div>`);
-        } finally {
-            setQueryLoading(false);
+            if (mode === 'week') await showWeekly(current);
+            else if (mode === 'history') await showHistory(current, member);
+            else await showContributions(current, member);
+        } catch {
+            if (current()) showStatus(`暂时无法读取${labels[mode]}`, true);
         }
     }
 
-    async function queryPersonMeleeRankData() {
+    function setMode(next) {
+        mode = next;
+        view.root.dataset.weekMode = mode;
+        view.suggestions.hidden = true;
+        for (const tab of view.tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode));
+        void refreshView();
+    }
+
+    async function findMembers(query) {
+        const term = query.toLowerCase();
+        const members = await window.YayaMemberDataStore.loadMemberData();
+        return members.flatMap(entry => {
+            const id = String(entry.id || entry.userId || entry.memberId || '');
+            const name = entry.ownerName || entry.nickname;
+            const pinyin = String(entry.pinyin || '');
+            const initials = pinyin.replace(/([A-Z])/g, ' $1').trim().split(/[\s-]+/).map(part => part.charAt(0)).join('');
+            const matches = [name, entry.nickname, id, pinyin, initials].some(value => String(value || '').toLowerCase().includes(term));
+            return validProfileId(id) && name && matches ? [{ id, name, team: entry.team || entry.groupName, inactive: entry.isInGroup === false }] : [];
+        }).sort((a, b) => Number(a.inactive) - Number(b.inactive));
+    }
+
+    function selectMember(selection) {
+        member = selection;
+        view.input.value = selection.name;
+        view.suggestions.hidden = true;
+        void refreshView();
+    }
+
+    async function searchMembers(submit = false) {
+        const query = view.input.value.trim();
+        const request = ++searchRevision;
+        if (member?.name === query) {
+            if (submit) void refreshView();
+            return;
+        }
+        member = undefined;
+        void refreshView();
+        view.suggestions.hidden = true;
+        if (!query) return;
         try {
-            setPersonMeleeLoading(true);
-            const member = await resolveInputMember();
-            if (!member || !member.id) {
-                showToastSafe('请先搜索并选择成员');
-                setResult('<div class="empty-state">请先搜索并选择成员</div>');
+            const matches = await findMembers(query);
+            if (request !== searchRevision || mode === 'week' || view.input.value.trim() !== query) return;
+            const exact = matches.find(entry => entry.name === query || entry.id === query);
+            if (submit && (exact || matches.length === 1)) {
+                selectMember(exact || matches[0]);
                 return;
             }
-
-            setResult(`<div class="empty-state">正在读取 ${escapeHtml(member.name)} 的鸡腿贡献榜...</div>`);
-            const result = await invokePocket('fetch-person-melee-rank-page', { resId: member.id });
-            if (!result || !result.success) {
-                throw new Error(result?.msg || '读取贡献榜失败');
-            }
-
-            const list = result.content?.charmInfo || [];
-            const totalCharm = list.reduce((sum, item) => sum + Number(item.totalCharm || 0), 0);
-            setMeleeRankMode('person');
-            setResult(`
-                <div class="melee-rank-summary">
-                    <div class="melee-rank-stat"><span>查询成员</span><b>${escapeHtml(member.name)}</b></div>
-                    <div class="melee-rank-stat"><span>总贡献值</span><b>${escapeHtml(String(totalCharm))}</b></div>
-                </div>
-                <div class="melee-rank-list">
-                    ${list.length ? list.map(renderPersonMeleeCard).join('') : '<div class="empty-state">没有读取到贡献榜数据</div>'}
-                </div>
-            `);
-        } catch (error) {
-            setResult(`<div class="empty-state">贡献榜读取失败：${escapeHtml(error.message || '未知错误')}</div>`);
-        } finally {
-            setPersonMeleeLoading(false);
+            view.suggestions.replaceChildren(...matches.slice(0, 10).map(entry => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.toggleAttribute('data-inactive', entry.inactive);
+                button.innerHTML = `<span>${escapeHtml(entry.name)}</span>${entry.team
+                    ? `<span class="team-tag" style="${escapeHtml(window.getTeamStyle?.(entry.team, entry.inactive) || '')}">${escapeHtml(entry.team)}</span>` : ''}`;
+                button.addEventListener('click', () => selectMember(entry));
+                return button;
+            }));
+            view.suggestions.hidden = !matches.length;
+            if (submit) showStatus(matches.length ? '请从搜索结果中选择成员' : '没有找到该成员');
+        } catch {
+            if (request === searchRevision && mode !== 'week') showStatus('暂时无法读取成员目录');
         }
     }
 
-    function initMeleeRankDataPage() {
-        if (!initialized) {
-            initialized = true;
-            const input = getEl('melee-rank-member-input');
-            if (input) {
-                input.addEventListener('keydown', event => {
-                    if (event.key === 'Enter') {
-                        event.preventDefault();
-                        queryMeleeRankCurrentMode();
-                    }
-                });
+    async function openProfile(button) {
+        const { profileId, profileName, profileWeek, profileRank } = button.dataset;
+        const avatar = button.querySelector('.week-avatar img')?.src || '';
+        const request = revision;
+        try {
+            if (profileId) {
+                await window.openFollowedUserProfile?.(profileId, profileName, avatar, button.hasAttribute('data-profile-member'));
+                return;
             }
-            getEl('melee-rank-result')?.addEventListener('click', event => {
-                const trigger = event.target.closest('.melee-rank-profile-id, .melee-person-avatar, .melee-rank-title');
-                const card = trigger?.closest('[data-melee-profile-id]');
-                if (!card) return;
-                window.openFollowedUserProfile?.(
-                    card.dataset.meleeProfileId,
-                    card.querySelector('.melee-rank-title')?.textContent,
-                    card.querySelector('.melee-person-avatar')?.getAttribute('src')
-                );
-            });
-            document.addEventListener('mousedown', event => {
-                const box = getEl('melee-rank-suggestions');
-                const inputEl = getEl('melee-rank-member-input');
-                if (box && inputEl && !box.contains(event.target) && event.target !== inputEl) {
-                    box.style.display = 'none';
-                }
-            });
-        }
-        if (!defaultModeApplied) {
-            defaultModeApplied = true;
-            showDefaultPersonMeleePrompt();
-        } else {
-            setMeleeRankMode(currentMeleeRankMode);
-            if (currentMeleeRankMode === 'total') {
-                refreshRankPageMeta();
-            }
+            const rows = await officialWeek(profileWeek);
+            if (request !== revision || !button.isConnected) return;
+            const user = rows.find(row => String(row.rankNum) === profileRank)?.topUserInfo;
+            const id = user?.userId || user?.id;
+            if (String(personName(user)).trim() === profileName && validProfileId(id)) {
+                await window.openFollowedUserProfile?.(String(id), profileName, assetUrl(user.avatar));
+            } else window.showToast?.('这条记录暂无用户主页');
+        } catch {
+            if (request === revision) window.showToast?.('暂时无法读取用户主页');
         }
     }
 
-    window.initMeleeRankDataPage = initMeleeRankDataPage;
-    window.handleMeleeRankMemberInput = handleMeleeRankMemberInput;
-    window.selectMeleeRankMember = selectMeleeRankMember;
-    window.queryMeleeRankData = queryMeleeRankData;
-    window.queryPersonMeleeRankData = queryPersonMeleeRankData;
-    window.queryMeleeRankCurrentMode = queryMeleeRankCurrentMode;
-    window.toggleMeleeRankMode = toggleMeleeRankMode;
-    window.openMeleeWeekRank = openMeleeWeekRank;
-    window.restoreMeleeWeekCards = restoreMeleeWeekCards;
+    function mount(root) {
+        root.innerHTML = `<div class="desktop-week-page">
+            <div class="week-toolbar">
+                <nav class="week-tabs" aria-label="选择榜单">
+                    ${Object.entries(labels).map(([key, label]) => `<button type="button" data-mode="${key}" aria-pressed="false">${label}</button>`).join('')}
+                </nav>
+                <label class="week-picker">期数 <select disabled><option>正在读取期数…</option></select></label>
+            </div>
+            <div class="week-member-tools">
+                <form class="week-member-form" role="search">
+                    <input id="melee-rank-member-input" type="search" aria-label="搜索成员" placeholder="搜索成员姓名、拼音或 ID" autocomplete="off">
+                    <div class="week-member-results" hidden></div>
+                </form>
+                <p class="week-summary" aria-live="polite" hidden></p>
+            </div>
+            <section class="week-board" aria-label="鸡腿榜排名">
+                <div class="week-message"><span role="status">请选择成员</span><button type="button" hidden>重试</button></div>
+                <table hidden><thead></thead><tbody></tbody></table>
+            </section>
+        </div>`;
+        const find = selector => root.querySelector(selector);
+        view = {
+            root, tabs: root.querySelectorAll('.week-tabs button'), picker: find('.week-picker select'),
+            form: find('.week-member-form'), input: find('#melee-rank-member-input'), suggestions: find('.week-member-results'),
+            summary: find('.week-summary'), message: find('.week-message'), status: find('[role="status"]'),
+            retry: find('.week-message button'), table: find('table'), head: find('thead'), body: find('tbody')
+        };
+        for (const tab of view.tabs) tab.addEventListener('click', () => {
+            if (tab.dataset.mode !== mode) setMode(tab.dataset.mode);
+        });
+        view.picker.addEventListener('change', () => {
+            weekId = view.picker.value;
+            void refreshView();
+        });
+        view.form.addEventListener('submit', event => {
+            event.preventDefault();
+            void searchMembers(true);
+        });
+        view.input.addEventListener('input', () => void searchMembers());
+        view.input.addEventListener('focus', () => {
+            if (view.input.value && !member) void searchMembers();
+        });
+        view.input.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !view.suggestions.hidden) {
+                view.suggestions.hidden = true;
+                event.stopPropagation();
+            }
+        });
+        view.retry.addEventListener('click', () => void refreshView());
+        view.body.addEventListener('click', event => {
+            const period = event.target.closest('[data-week-id]');
+            if (period) window.openMeleeWeekRank(period.dataset.weekId);
+            const profile = event.target.closest('[data-profile-name]');
+            if (profile) void openProfile(profile);
+        });
+        view.body.addEventListener('error', event => {
+            if (event.target.matches('img')) event.target.remove();
+        }, true);
+        document.addEventListener('click', event => {
+            if (!view.form.contains(event.target)) view.suggestions.hidden = true;
+        });
+        window.addEventListener('yaya:view-changed', event => {
+            if (event.detail.view !== 'melee-rank') {
+                revision++;
+                searchRevision++;
+            }
+        });
+    }
+
+    window.initMeleeRankDataPage = function () {
+        if (!view) {
+            const root = document.getElementById('view-melee-rank');
+            if (!root) return;
+            mount(root);
+        }
+        setMode(mode);
+    };
+
+    window.openMeleeWeekRank = function (rankId) {
+        if (!validWeekId(rankId) || !view) return;
+        weekId = String(rankId);
+        setMode('week');
+    };
 }());

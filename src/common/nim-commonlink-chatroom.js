@@ -236,7 +236,7 @@ function parseExtension(value) {
 }
 
 function normalizeMessage(properties) {
-    const messageType = Number(properties.get(2) || -1);
+    const messageType = Number(properties.get(2) ?? -1);
     const attachment = properties.get(3) || '';
     const custom = properties.get(4) || '';
     return {

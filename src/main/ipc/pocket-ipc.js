@@ -66,17 +66,17 @@ function isTransientYayaApiFailure(response, text, data, parseFailed) {
         || response.status >= 500;
 }
 
-async function fetchYayaApiJson(url, options) {
+async function fetchYayaApiJson(url, options, retryDelays = YAYA_API_RETRY_DELAYS_MS) {
     let lastNetworkError = null;
 
-    for (let attempt = 0; attempt <= YAYA_API_RETRY_DELAYS_MS.length; attempt += 1) {
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
         let response;
         try {
             response = await fetch(url, options);
         } catch (error) {
             lastNetworkError = error;
-            if (attempt < YAYA_API_RETRY_DELAYS_MS.length) {
-                await waitForRetry(YAYA_API_RETRY_DELAYS_MS[attempt]);
+            if (attempt < retryDelays.length) {
+                await waitForRetry(retryDelays[attempt]);
                 continue;
             }
             throw error;
@@ -92,8 +92,8 @@ async function fetchYayaApiJson(url, options) {
         }
 
         const transientFailure = isTransientYayaApiFailure(response, text, data, parseFailed);
-        if (transientFailure && attempt < YAYA_API_RETRY_DELAYS_MS.length) {
-            await waitForRetry(YAYA_API_RETRY_DELAYS_MS[attempt]);
+        if (transientFailure && attempt < retryDelays.length) {
+            await waitForRetry(retryDelays[attempt]);
             continue;
         }
 
@@ -104,13 +104,24 @@ async function fetchYayaApiJson(url, options) {
 }
 
 async function invokeYayaApiProxy(channel, payload, baseUrl) {
+    const deletingPrivateMessage = channel === 'delete-private-message';
     const requestPayload = withLocalMeet48Auth(channel, payload);
     const result = await fetchYayaApiJson(getYayaApiProxyUrl(baseUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channel, payload: requestPayload || {} })
-    });
+    }, deletingPrivateMessage ? [] : YAYA_API_RETRY_DELAYS_MS);
     const { response, text, data, parseFailed, transientFailure } = result;
+
+    if (deletingPrivateMessage) {
+        if (transientFailure || typeof data?.success !== 'boolean'
+            || (data.success && (!response.ok || data.data?.status == null))) {
+            return { success: false, uncertain: true };
+        }
+        if (data.success && data.data.status !== 200) {
+            return { success: false, msg: data.data.message || '删除私信失败' };
+        }
+    }
 
     if (parseFailed) {
         return {
@@ -186,6 +197,7 @@ async function handlePocketRequest(channel, payload, localHandler) {
             }
             return proxyResult;
         } catch (error) {
+            if (channel === 'delete-private-message') return { success: false, uncertain: true };
             return {
                 success: false,
                 msg: `Yaya API 代理请求失败：${error.message || error}`

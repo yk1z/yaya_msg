@@ -477,7 +477,7 @@
                             }
 
                             const downloadBtn = document.createElement('button');
-                            downloadBtn.className = 'btn btn-secondary';
+                            downloadBtn.className = 'btn btn-secondary flip-media-download';
                             downloadBtn.style.cssText = 'width: 38px; height: 38px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 8px;';
                             downloadBtn.title = window.YayaRendererUtils.t('下载语音');
 
@@ -522,7 +522,7 @@
                             }
 
                             const downloadBtn = document.createElement('button');
-                            downloadBtn.className = 'btn btn-secondary';
+                            downloadBtn.className = 'btn btn-secondary flip-media-download';
                             downloadBtn.style.cssText = 'width: 38px; height: 38px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin: 8px 0;';
                             downloadBtn.title = window.YayaRendererUtils.t('下载视频');
                             const downloadIcon = `

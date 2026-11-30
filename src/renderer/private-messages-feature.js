@@ -52,7 +52,9 @@
         let privateMessageFlipLoading = false;
         let privateMessageContextMenu = null;
         let privateMessageContextTarget = null;
-        const deletingPrivateMessageIds = new Set();
+        let privateMessageDeleteConfirmation = null;
+        let deletingPrivateMessageIds = new Set();
+        const deletedPrivateMessageIds = new Set();
         const privateMessagePinyinCache = new Map();
         let privateMessageListRender = null;
         let privateMessageBottomFollowCleanup = null;
@@ -216,6 +218,7 @@
         }
 
         function resetPrivateMessageDetailPanel() {
+            closePrivateMessageDeleteControls();
             stopPrivateMessageBottomFollow();
             privateMessageHistoryLoadPending = false;
             privateMessageDetailRequestIsAutoRefresh = false;
@@ -531,13 +534,9 @@
         }
 
         function getPrivateMessageDeletableId(item = {}) {
-            const msgId = String(
-                item.messageId
-                || item.msgId
-                || item.id
-                || item.messageid
-                || ''
-            ).trim();
+            const id = item?.messageId || item?.msgId || item?.id || item?.messageid;
+            if (typeof id !== 'string' && !Number.isSafeInteger(id)) return '';
+            const msgId = String(id).trim();
 
             if (!msgId || msgId.startsWith('local-')) return '';
             return msgId;
@@ -612,10 +611,16 @@
             privateMessageContextTarget = null;
         }
 
-        function showPrivateMessageDeleteConfirm(message, onConfirm) {
+        function closePrivateMessageDeleteControls() {
+            hidePrivateMessageContextMenu();
+            const confirmation = privateMessageDeleteConfirmation;
+            privateMessageDeleteConfirmation = null;
+            if (typeof confirmation?.close === 'function') confirmation.close();
+        }
+
+        function showPrivateMessageDeleteConfirm(message, onConfirm, onCancel) {
             if (typeof window.showCustomConfirm === 'function') {
-                window.showCustomConfirm(escapePrivateMessageHtml(message), onConfirm);
-                return;
+                return window.showCustomConfirm(escapePrivateMessageHtml(message), onConfirm, onCancel);
             }
 
             const overlay = document.createElement('div');
@@ -630,19 +635,20 @@
                 </div>
             `;
 
-            const close = () => {
-                if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+            const close = (confirmed = false) => {
+                if (!overlay.parentNode) return;
+                overlay.remove();
+                if (confirmed) onConfirm();
+                else onCancel();
             };
 
-            overlay.querySelector('.confirm-btn.cancel')?.addEventListener('click', close);
-            overlay.querySelector('.confirm-btn.ok')?.addEventListener('click', () => {
-                close();
-                if (typeof onConfirm === 'function') onConfirm();
-            });
+            overlay.querySelector('.confirm-btn.cancel')?.addEventListener('click', () => close());
+            overlay.querySelector('.confirm-btn.ok')?.addEventListener('click', () => close(true));
             overlay.addEventListener('click', event => {
                 if (event.target === overlay) close();
             });
             document.body.appendChild(overlay);
+            return close;
         }
 
         function removePrivateMessageById(msgId) {
@@ -665,54 +671,65 @@
                 return;
             }
 
-            if (deletingPrivateMessageIds.has(msgId)) return;
+            const pendingDeletes = deletingPrivateMessageIds;
+            if (pendingDeletes.has(msgId) || deletedPrivateMessageIds.has(msgId)) return;
+            const accountSnapshot = capturePrivateMessageAccount(getPrivateMessagesToken(), privateMessageDetailState.targetUserId);
+            if (!accountSnapshot.token) {
+                showToast('请先登录账号');
+                return;
+            }
+            if (!accountSnapshot.targetUserId) return;
 
-            showPrivateMessageDeleteConfirm('确定删除这条私信吗？', async () => {
-                const token = getPrivateMessagesToken();
-                if (!token) {
-                    showToast('请先登录账号');
-                    return;
-                }
-                const accountSnapshot = capturePrivateMessageAccount(
-                    token,
-                    privateMessageDetailState.targetUserId
-                );
+            closePrivateMessageDeleteControls();
+            const confirmation = {};
+            privateMessageDeleteConfirmation = confirmation;
+            confirmation.close = showPrivateMessageDeleteConfirm('确定删除这条私信吗？', async () => {
+                if (privateMessageDeleteConfirmation !== confirmation) return;
+                privateMessageDeleteConfirmation = null;
+                if (!isPrivateMessageAccountCurrent(accountSnapshot, true)
+                    || pendingDeletes.has(msgId) || deletedPrivateMessageIds.has(msgId)) return;
 
-                deletingPrivateMessageIds.add(msgId);
+                pendingDeletes.add(msgId);
                 showToast('正在删除私信');
                 try {
                     const res = await ipcRenderer.invoke('delete-private-message', {
-                        token,
+                        token: accountSnapshot.token,
                         pa: getPrivateMessageSafePa(),
                         msgId
                     });
-                    if (!isPrivateMessageAccountCurrent(accountSnapshot, true)) return;
-
-                    if (!res || !res.success) {
-                        showToast(`删除失败: ${res?.msg || '未知错误'}`);
+                    if (!isPrivateMessageAccountCurrent(accountSnapshot)) return;
+                    const sameConversation = isPrivateMessageAccountCurrent(accountSnapshot, true);
+                    if (res?.success !== true) {
+                        if (sameConversation) {
+                            showToast(res?.uncertain ? '删除结果未确认，请重新打开会话核对' : `删除失败: ${res?.msg || '未知错误'}`);
+                        }
                         return;
                     }
 
-                    privateMessageDetailRequestGeneration++;
-                    setPrivateMessageDetailLoading(false);
-                    const bodyEl = document.getElementById('private-message-detail-body');
-                    const shouldStickToBottom = canPrivateMessageStickToBottom(bodyEl);
-                    removePrivateMessageById(msgId);
-                    renderPrivateMessageDetail({ stickToBottom: shouldStickToBottom });
+                    deletedPrivateMessageIds.add(msgId);
+                    if (sameConversation) {
+                        const bodyEl = document.getElementById('private-message-detail-body');
+                        const shouldStickToBottom = canPrivateMessageStickToBottom(bodyEl);
+                        removePrivateMessageById(msgId);
+                        renderPrivateMessageDetail({ stickToBottom: shouldStickToBottom });
+                        showToast('已删除私信');
+                    }
                     filterPrivateMessageList(getCurrentSearchKeyword(), { preserveScroll: true });
-                    setTimeout(() => loadPrivateMessageList({
-                        reset: false,
-                        silent: true,
-                        preserveScroll: true,
-                        refreshFromTop: true
-                    }), 300);
-                    showToast('已删除私信');
-                } catch (error) {
+                    setTimeout(() => {
+                        if (isPrivateMessageAccountCurrent(accountSnapshot)) {
+                            void loadPrivateMessageList({ silent: true, preserveScroll: true, refreshFromTop: true });
+                        }
+                    }, 300);
+                } catch {
                     if (!isPrivateMessageAccountCurrent(accountSnapshot, true)) return;
-                    showToast(`删除失败: ${error.message}`);
+                    showToast(deletedPrivateMessageIds.has(msgId)
+                        ? '已删除私信，请重新打开会话刷新'
+                        : '删除结果未确认，请重新打开会话核对');
                 } finally {
-                    deletingPrivateMessageIds.delete(msgId);
+                    pendingDeletes.delete(msgId);
                 }
+            }, () => {
+                if (privateMessageDeleteConfirmation === confirmation) privateMessageDeleteConfirmation = null;
             });
         }
 
@@ -1348,6 +1365,7 @@
             }
 
             if (reset) {
+                closePrivateMessageDeleteControls();
                 privateMessageHistoryLoadPending = false;
                 privateMessageDetailRequestIsAutoRefresh = false;
                 privateMessageDetailRequestGeneration += 1;
@@ -1436,6 +1454,7 @@
                 let replacedCount = 0;
                 const addedItems = [];
                 incoming.forEach(item => {
+                    if (deletedPrivateMessageIds.has(getPrivateMessageDeletableId(item))) return;
                     const key = getPrivateMessageItemKey(item, privateMessageDetailState.targetUserId);
                     const localFlipIndex = findMatchingLocalFlipQuestionIndex(item);
                     if (localFlipIndex >= 0) {
@@ -1817,10 +1836,19 @@
         }
 
         function handlePrivateMessageReplyKeydown(event) {
-            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+            if (event.ctrlKey || event.metaKey) {
                 event.preventDefault();
-                sendPrivateMessageReply();
+                const input = event.currentTarget;
+                if (input && !input.disabled && !input.readOnly) {
+                    input.setRangeText('\n', input.selectionStart, input.selectionEnd, 'end');
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                return;
             }
+            if (event.shiftKey) return;
+            event.preventDefault();
+            if (!event.repeat) void sendPrivateMessageReply();
         }
 
         async function sendPrivateMessageFlipQuestion(text, input) {
@@ -2153,6 +2181,7 @@
         }
 
         function stopPrivateMessagePolling() {
+            closePrivateMessageDeleteControls();
             privateMessagePollGeneration += 1;
             privateMessageAutoRefreshEnabled = false;
             if (privateMessageAutoRefreshTimer) {
@@ -2164,6 +2193,8 @@
 
         function resetPrivateMessageListState() {
             privateMessageAccountGeneration += 1;
+            deletingPrivateMessageIds = new Set();
+            deletedPrivateMessageIds.clear();
             privateMessageListRequestGeneration += 1;
             stopPrivateMessagePolling();
             privateMessageListState.items = [];

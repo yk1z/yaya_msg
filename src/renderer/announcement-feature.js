@@ -1,4 +1,5 @@
 (function () {
+    const satisfiesVersionRange = require('semver/functions/satisfies');
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createAnnouncementFeature = function createAnnouncementFeature(deps) {
@@ -231,8 +232,15 @@
             } catch (e) { window.YayaRendererUtils.reportIgnoredError(e, 'src/renderer/announcement-feature.js'); }
         }
 
+        function matchesDesktopVersion(range) {
+            if (range === undefined) return true;
+            if (typeof range !== 'string' || !range.trim()) return false;
+            const version = document.querySelector('meta[name="yaya-app-version"]')?.content;
+            return satisfiesVersionRange(version, range);
+        }
+
         function handleNoticeDisplay(data) {
-            if (!data || !data.show) return;
+            if (!data?.show || !matchesDesktopVersion(data.desktopVersionRange)) return;
             if (hasSeenAnnouncement(data)) return;
             pendingAnnouncementData = data;
             flushPendingAnnouncement();

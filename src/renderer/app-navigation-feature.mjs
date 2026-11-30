@@ -157,8 +157,8 @@ export function createAppNavigation({
         { id: 'view-meet-live-player', mode: 'meet-live', kind: 'live' },
         { id: 'view-meet-vod-player', mode: 'meet-vod', kind: 'vod' },
         { id: 'view-open-live-player', mode: 'open-live', kind: 'live' },
-        { id: 'view-open-live-record-player', mode: 'open-live-record', kind: 'vod' },
-        { id: 'view-performance-player', mode: 'performance-record', kind: 'vod' }
+        { id: 'view-open-live-record-player', mode: 'open-live-record', kind: 'vod', stageReplay: true },
+        { id: 'view-performance-player', mode: 'performance-record', kind: 'vod', stageReplay: true }
     ];
 
     function ensureSeparatedMediaPlayerPages() {
@@ -167,7 +167,7 @@ export function createAppNavigation({
         const parent = mediaView?.parentElement;
         if (!mediaView || !playerView || !parent) return {};
 
-        function ensurePage({ id, mode, kind }) {
+        function ensurePage({ id, mode, kind, stageReplay }) {
             let page = document.getElementById(id);
             if (!page) {
                 page = document.createElement('div');
@@ -179,6 +179,25 @@ export function createAppNavigation({
             page.style.paddingTop = '12px';
             page.dataset.mediaPlaybackMode = mode;
             page.dataset.mediaPlaybackKind = kind;
+            if (stageReplay && window.desktop && window.desktop.platform !== 'web' && !page.querySelector('.stage-replay-header')) {
+                const header = document.createElement('section');
+                header.className = 'stage-replay-header';
+                header.setAttribute('aria-label', '公演回放信息');
+                header.hidden = true;
+                header.innerHTML = `
+                    <div class="stage-replay-metadata">
+                        <div><span>分团</span><strong data-replay-field="author"></strong></div>
+                        <div><span>标题</span><strong data-replay-field="title"></strong></div>
+                        <div><span>日期</span><strong data-replay-field="date"></strong></div>
+                        <div><span>时间</span><strong data-replay-field="time"></strong></div>
+                    </div>
+                    <div class="player-top-actions">
+                        <button type="button" class="btn btn-secondary" data-replay-action="rank" onclick="openLiveRankPanel()" style="display:none">贡献榜</button>
+                        <button type="button" class="btn btn-secondary" data-replay-action="participants" onclick="openOpenLiveParticipantsModal()" style="display:none">参与成员</button>
+                        <button type="button" class="btn btn-secondary" onclick="backToLiveList()">返回</button>
+                    </div>`;
+                page.prepend(header);
+            }
             return page;
         }
 
@@ -606,9 +625,15 @@ export function createAppNavigation({
         }
     }
 
-    function switchView(viewName, mode = null) {
+    function switchView(viewName, mode = null, onEntered) {
         if (window.desktop?.isRoomWindow && viewName === 'home') viewName = 'followed-rooms';
-        if (!window.desktop || window.desktop.platform === 'web') return switchLegacyView(viewName, mode);
+        if (!window.desktop || window.desktop.platform === 'web') {
+            if (viewName === 'melee-rank') {
+                window.location.assign('/gift-week');
+                return;
+            }
+            return switchLegacyView(viewName, mode);
+        }
         if (!desktopNavigate) {
             desktopNavigate = createDesktopNavigation({
                 getPages: getPrimaryViewElements,
@@ -632,7 +657,7 @@ export function createAppNavigation({
                 }
             });
         }
-        return desktopNavigate(viewName, mode);
+        return desktopNavigate(viewName, mode, onEntered);
     }
 
     const scrollablePageIds = [
