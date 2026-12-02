@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { ensureStoragePaths: ensureDefaultStoragePaths } = require('../../common/storage-paths');
 const { reportIgnoredError } = require('../../common/error-utils');
@@ -8,16 +9,29 @@ const { resolveGiftPrice, messageContext, isScoringGift, normalizeGiftInfo } = r
 
 const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 200;
-const MESSAGE_INDEX_SCHEMA_VERSION = 4;
+const QUERY_COUNT_CACHE_MAX_ENTRIES = 32;
+const MAX_ARCHIVE_HASH_STATES = 64;
+const MESSAGE_INDEX_SCHEMA_VERSION = 5;
 let database = null;
 let hasTrigramSearch = false;
 let syncPromise = null;
+let hasCompletedFullSync = false;
 let messageDirectoryWatcher = null;
 let messageWatcherTimer = null;
 let messageWatcherDirty = false;
 let messageWatcherSyncing = false;
 let messageWatcherListener = null;
 let configuredStoragePaths = null;
+let cachedSummary = null;
+const cachedQueryCounts = new Map();
+const archiveHashStates = new Map();
+const deferredArchives = new Set();
+const deferredReadErrors = new Set(['EBUSY', 'EAGAIN', 'EACCES', 'EPERM', 'EIO', 'EMFILE', 'ENFILE']);
+
+function invalidateMessageIndexSummary() {
+    cachedSummary = null;
+    cachedQueryCounts.clear();
+}
 
 function configureMessageIndexStorage(paths) {
     if (database || messageDirectoryWatcher) throw new Error('消息索引已启动，不能更改存储位置');
@@ -56,17 +70,21 @@ function initializeDatabase(db) {
         db.exec('VACUUM');
     }
 
+    invalidateMessageIndexSummary();
     db.exec(`
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -16384;
         CREATE TABLE IF NOT EXISTS message_files (
             file_id INTEGER PRIMARY KEY,
             path TEXT NOT NULL UNIQUE,
             size INTEGER NOT NULL,
             mtime_ms REAL NOT NULL,
             indexed_size INTEGER NOT NULL,
-            message_count INTEGER NOT NULL DEFAULT 0
+            message_count INTEGER NOT NULL DEFAULT 0,
+            file_stamp TEXT NOT NULL DEFAULT '',
+            indexed_hash TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY,
@@ -99,6 +117,9 @@ function initializeDatabase(db) {
         CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_name, user_id);
         PRAGMA user_version = ${MESSAGE_INDEX_SCHEMA_VERSION};
     `);
+    const fileColumns = new Set(db.prepare('PRAGMA table_info(message_files)').all().map(column => column.name));
+    if (!fileColumns.has('file_stamp')) db.exec("ALTER TABLE message_files ADD COLUMN file_stamp TEXT NOT NULL DEFAULT ''");
+    if (!fileColumns.has('indexed_hash')) db.exec("ALTER TABLE message_files ADD COLUMN indexed_hash TEXT NOT NULL DEFAULT ''");
     const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(column => column.name));
     if (!columns.has('room_type') || !columns.has('channel_id')) {
         db.exec('BEGIN IMMEDIATE');
@@ -281,32 +302,111 @@ function parseJsonlBuffer(buffer, baseOffset = 0) {
     return { entries, indexedLength };
 }
 
-async function readFileRange(filePath, start, end) {
+async function readFileRange(handle, start, end) {
     const length = Math.max(0, end - start);
     if (!length) return Buffer.alloc(0);
 
+    const buffer = Buffer.allocUnsafe(length);
+    let totalRead = 0;
+    while (totalRead < length) {
+        const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, start + totalRead);
+        if (!bytesRead) break;
+        totalRead += bytesRead;
+    }
+    return buffer.subarray(0, totalRead);
+}
+
+function getFileStamp(stat) {
+    return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.ctimeMs}`;
+}
+
+function isSameFileSnapshot(first, second) {
+    return first && second?.isFile() && first.size === second.size && first.mtimeMs === second.mtimeMs
+        && getFileStamp(first) === getFileStamp(second);
+}
+
+function rememberArchiveHash(filePath, stat, changes) {
+    archiveHashStates.delete(filePath);
+    if (changes.indexedSize !== stat.size) return;
+    archiveHashStates.set(filePath, { stat, hash: changes.hash, digest: changes.indexedHash, lastByte: changes.lastByte });
+    if (archiveHashStates.size > MAX_ARCHIVE_HASH_STATES) archiveHashStates.delete(archiveHashStates.keys().next().value);
+}
+
+function noteArchiveAppend(filePath, before, after, bytes) {
+    const state = archiveHashStates.get(filePath);
+    if (!state) return;
+    if (!isSameFileSnapshot(state.appendEnd || state.stat, before)) {
+        archiveHashStates.delete(filePath);
+        return;
+    }
+    state.appendHash ??= createHash('sha256');
+    state.appendHash.update(bytes);
+    state.appendEnd = after;
+}
+
+async function readIndexChanges(filePath, stat, previous) {
     const handle = await fs.promises.open(filePath, 'r');
     try {
-        const buffer = Buffer.allocUnsafe(length);
-        let totalRead = 0;
-        while (totalRead < length) {
-            const { bytesRead } = await handle.read(
-                buffer,
-                totalRead,
-                length - totalRead,
-                start + totalRead
-            );
-            if (!bytesRead) break;
-            totalRead += bytesRead;
+        if (!isSameFileSnapshot(stat, await handle.stat())) return null;
+        let hash = createHash('sha256');
+        let startOffset = 0;
+        let lastIndexedByte;
+        let buffer;
+        const previousOffset = Number(previous?.indexed_size) || 0;
+        const state = archiveHashStates.get(filePath);
+        if (state?.appendEnd && previous?.indexed_hash === state.digest && previousOffset === state.stat.size
+            && previous.size === state.stat.size && previous.mtime_ms === state.stat.mtimeMs
+            && previous.file_stamp === getFileStamp(state.stat) && isSameFileSnapshot(stat, state.appendEnd)) {
+            const tail = await readFileRange(handle, previousOffset, stat.size);
+            if (tail.length === stat.size - previousOffset
+                && createHash('sha256').update(tail).digest('hex') === state.appendHash.copy().digest('hex')) {
+                startOffset = previousOffset;
+                hash = state.hash.copy();
+                lastIndexedByte = state.lastByte;
+                buffer = tail;
+            }
         }
-        return buffer.subarray(0, totalRead);
+
+        if (!buffer && previous?.indexed_hash && previousOffset > 0 && previousOffset <= stat.size && stat.size >= previous.size) {
+            let prefixLength = 0;
+            for await (const chunk of handle.createReadStream({ start: 0, end: previousOffset - 1, autoClose: false })) {
+                hash.update(chunk);
+                prefixLength += chunk.length;
+                lastIndexedByte = chunk[chunk.length - 1];
+            }
+            if (prefixLength === previousOffset && hash.copy().digest('hex') === previous.indexed_hash) {
+                startOffset = previousOffset;
+            } else {
+                hash = createHash('sha256');
+            }
+        }
+
+        buffer ??= await readFileRange(handle, startOffset, stat.size);
+        if (startOffset && buffer.length && lastIndexedByte !== 10
+            && buffer[0] !== 10 && !(buffer[0] === 13 && buffer[1] === 10)) {
+            startOffset = 0;
+            hash = createHash('sha256');
+            buffer = await readFileRange(handle, startOffset, stat.size);
+        }
+
+        if (buffer.length !== stat.size - startOffset
+            || !isSameFileSnapshot(stat, await fs.promises.lstat(filePath))) return null;
+
+        const { entries, indexedLength } = parseJsonlBuffer(buffer, startOffset);
+        hash.update(buffer.subarray(0, indexedLength));
+        return {
+            entries, indexedSize: startOffset + indexedLength, indexedHash: hash.copy().digest('hex'),
+            appendOnly: startOffset > 0, hash, lastByte: indexedLength ? buffer[indexedLength - 1] : lastIndexedByte
+        };
     } finally {
         await handle.close();
     }
 }
 
 function indexFileRecords(db, fileId, filePath, records, replaceSource) {
-    const deleteMessages = db.prepare('DELETE FROM messages WHERE file_id = ?');
+    const staleKeys = replaceSource
+        ? new Set(db.prepare('SELECT message_key FROM messages WHERE file_id = ?').all(fileId).map(row => row.message_key))
+        : null;
     const insertMessage = db.prepare(`
         INSERT INTO messages (
             file_id, member_name, message_key, sort_time,
@@ -338,7 +438,6 @@ function indexFileRecords(db, fileId, filePath, records, replaceSource) {
             record_length = excluded.record_length
     `);
 
-    if (replaceSource) deleteMessages.run(fileId);
     let indexedCount = 0;
     for (const entry of records) {
         const item = normalizeRecordForIndex(
@@ -348,6 +447,7 @@ function indexFileRecords(db, fileId, filePath, records, replaceSource) {
             entry.recordLength
         );
         if (!item) continue;
+        staleKeys?.delete(item.messageKey);
         insertMessage.run(
             fileId, item.memberName, item.messageKey,
             item.sortTime, item.messageType, item.senderName, item.userId, item.searchText,
@@ -357,89 +457,157 @@ function indexFileRecords(db, fileId, filePath, records, replaceSource) {
         );
         indexedCount += 1;
     }
-    return indexedCount;
+    if (staleKeys?.size) {
+        const remove = db.prepare('DELETE FROM messages WHERE file_id = ? AND message_key = ?');
+        for (const key of staleKeys) remove.run(fileId, key);
+    }
+    return { indexedCount, removedCount: staleKeys?.size || 0 };
 }
 
-async function syncMessageIndexInternal() {
+async function syncMessageIndexInternal(files) {
     const db = getDatabase();
     const { htmlDir } = ensureStoragePaths();
-    const jsonlFiles = await listJsonlFiles(htmlDir);
-    const realPaths = new Set(jsonlFiles);
-    const knownFiles = db.prepare('SELECT file_id, path FROM message_files').all();
+    const fullSync = !hasCompletedFullSync || !Array.isArray(files);
+    const jsonlFiles = fullSync ? await listJsonlFiles(htmlDir) : [...new Set(files)];
     const deleteMessages = db.prepare('DELETE FROM messages WHERE file_id = ?');
     const deleteFile = db.prepare('DELETE FROM message_files WHERE file_id = ?');
     let removedFiles = 0;
     let removedMessages = 0;
+    let availabilityChanged = false;
 
-    db.exec('BEGIN IMMEDIATE');
-    try {
-        for (const row of knownFiles) {
-            if (realPaths.has(row.path)) continue;
-            const deleteResult = deleteMessages.run(row.file_id);
-            removedMessages += Number(deleteResult?.changes) || 0;
-            deleteFile.run(row.file_id);
-            removedFiles += 1;
-        }
-        db.exec('COMMIT');
-    } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
+    function setArchiveDeferred(filePath, deferred) {
+        if (deferredArchives.has(filePath) === deferred) return;
+        if (deferred) deferredArchives.add(filePath);
+        else deferredArchives.delete(filePath);
+        availabilityChanged = true;
+        invalidateMessageIndexSummary();
     }
 
-    const getFile = db.prepare('SELECT file_id, size, mtime_ms, indexed_size, message_count FROM message_files WHERE path = ?');
+    function removeIndexedFiles(ids) {
+        if (!ids.length) return;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            for (const fileId of ids) {
+                removedMessages += Number(deleteMessages.run(fileId).changes) || 0;
+                deleteFile.run(fileId);
+                removedFiles++;
+            }
+            db.exec('COMMIT');
+            invalidateMessageIndexSummary();
+        } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+
+    if (fullSync) {
+        const realPaths = new Set(jsonlFiles);
+        const knownFiles = db.prepare('SELECT file_id, path FROM message_files').all();
+        removeIndexedFiles(knownFiles.filter(row => !realPaths.has(row.path)).map(row => row.file_id));
+        for (const filePath of archiveHashStates.keys()) {
+            if (!realPaths.has(filePath)) archiveHashStates.delete(filePath);
+        }
+        for (const filePath of deferredArchives) {
+            if (!realPaths.has(filePath)) setArchiveDeferred(filePath, false);
+        }
+    }
+
+    const getFile = db.prepare('SELECT file_id, size, mtime_ms, indexed_size, message_count, file_stamp, indexed_hash FROM message_files WHERE path = ?');
     const getFileMessageCount = db.prepare('SELECT COUNT(*) AS count FROM messages WHERE file_id = ?');
     const upsertFile = db.prepare(`
-        INSERT INTO message_files(path, size, mtime_ms, indexed_size, message_count)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO message_files(path, size, mtime_ms, indexed_size, message_count, file_stamp, indexed_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
             size = excluded.size,
             mtime_ms = excluded.mtime_ms,
             indexed_size = excluded.indexed_size,
-            message_count = excluded.message_count
+            message_count = excluded.message_count,
+            file_stamp = excluded.file_stamp,
+            indexed_hash = excluded.indexed_hash
     `);
     let changedFiles = 0;
     let indexedMessages = 0;
+    const canonicalRoot = fullSync ? null : await fs.promises.realpath(htmlDir);
 
     for (const filePath of jsonlFiles) {
-        const stat = await fs.promises.stat(filePath);
+        const relative = path.relative(htmlDir, filePath);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+            || !/\.jsonl$/i.test(filePath)) throw new Error('消息索引文件路径无效');
+
         const previous = getFile.get(filePath);
-        if (previous
-            && previous.size === stat.size
-            && previous.mtime_ms === stat.mtimeMs
-            && Number(previous.indexed_size) === Number(stat.size)) continue;
+        let stat;
+        let changes;
+        try {
+            stat = await fs.promises.lstat(filePath);
+            if (!stat.isFile()) {
+                if (previous) removeIndexedFiles([previous.file_id]);
+                archiveHashStates.delete(filePath);
+                setArchiveDeferred(filePath, false);
+                continue;
+            }
+            if (!fullSync) {
+                const realPath = await fs.promises.realpath(filePath);
+                const expected = path.join(canonicalRoot, relative);
+                const matches = process.platform === 'win32'
+                    ? realPath.toLowerCase() === expected.toLowerCase() : realPath === expected;
+                if (!matches) throw new Error('消息索引文件位置已变化');
+            }
+            if (previous?.indexed_hash && previous.size === stat.size && previous.mtime_ms === stat.mtimeMs
+                && previous.file_stamp === getFileStamp(stat) && previous.indexed_size === stat.size) {
+                if (deferredArchives.has(filePath)) {
+                    const handle = await fs.promises.open(filePath, 'r');
+                    try {
+                        if (isSameFileSnapshot(stat, await handle.stat())) {
+                            setArchiveDeferred(filePath, false);
+                            continue;
+                        }
+                    } finally {
+                        await handle.close();
+                    }
+                } else {
+                    continue;
+                }
+            }
+            changes = await readIndexChanges(filePath, stat, previous);
+            if (!changes) {
+                stat = await fs.promises.lstat(filePath);
+                if (stat.isFile()) changes = await readIndexChanges(filePath, stat, previous);
+                if (!changes) {
+                    setArchiveDeferred(filePath, true);
+                    continue;
+                }
+            }
+        } catch (error) {
+            if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+                if (previous) removeIndexedFiles([previous.file_id]);
+                archiveHashStates.delete(filePath);
+                setArchiveDeferred(filePath, false);
+                continue;
+            }
+            if (deferredReadErrors.has(error?.code)) {
+                setArchiveDeferred(filePath, true);
+                continue;
+            }
+            throw error;
+        }
 
-        const sameSnapshot = !!previous
-            && stat.size === previous.size
-            && stat.mtimeMs === previous.mtime_ms;
-        const appendOnly = !!previous
-            && Number(previous.indexed_size) <= Number(previous.size)
-            && (stat.size > previous.size
-                || (sameSnapshot && Number(previous.indexed_size) < Number(previous.size)));
-        const startOffset = appendOnly ? Number(previous.indexed_size) || 0 : 0;
-        const buffer = await readFileRange(filePath, startOffset, stat.size);
-        const parsed = parseJsonlBuffer(buffer, startOffset);
-        const indexedSize = startOffset + parsed.indexedLength;
-
+        const { entries, indexedSize, indexedHash, appendOnly } = changes;
+        const stamp = getFileStamp(stat);
         db.exec('BEGIN IMMEDIATE');
         try {
-            upsertFile.run(
-                filePath,
-                stat.size,
-                stat.mtimeMs,
-                indexedSize,
-                Number(previous?.message_count) || 0
-            );
-            const fileId = Number(getFile.get(filePath)?.file_id);
+            if (!previous) upsertFile.run(filePath, stat.size, stat.mtimeMs, indexedSize, 0, stamp, indexedHash);
+            const fileId = Number(previous?.file_id ?? getFile.get(filePath)?.file_id);
             if (!Number.isFinite(fileId)) throw new Error(`无法创建消息文件索引: ${filePath}`);
-            const count = indexFileRecords(db, fileId, filePath, parsed.entries, !appendOnly);
+            const { indexedCount, removedCount } = indexFileRecords(db, fileId, filePath, entries, !appendOnly && Boolean(previous));
             const totalCount = Number(getFileMessageCount.get(fileId)?.count) || 0;
-            if (!appendOnly && previous) {
-                removedMessages += Math.max(0, (Number(previous.message_count) || 0) - count);
-            }
-            upsertFile.run(filePath, stat.size, stat.mtimeMs, indexedSize, totalCount);
+            upsertFile.run(filePath, stat.size, stat.mtimeMs, indexedSize, totalCount, stamp, indexedHash);
             db.exec('COMMIT');
-            changedFiles += 1;
-            indexedMessages += count;
+            rememberArchiveHash(filePath, stat, changes);
+            setArchiveDeferred(filePath, false);
+            invalidateMessageIndexSummary();
+            changedFiles++;
+            indexedMessages += indexedCount;
+            removedMessages += removedCount;
         } catch (error) {
             db.exec('ROLLBACK');
             throw error;
@@ -458,6 +626,10 @@ async function syncMessageIndexInternal() {
         }
     }
 
+    if (changedFiles > 0 || removedFiles > 0 || removedMessages > 0 || compacted) {
+        invalidateMessageIndexSummary();
+    }
+    if (fullSync) hasCompletedFullSync = true;
     return {
         success: true,
         changedFiles: changedFiles + removedFiles,
@@ -465,13 +637,15 @@ async function syncMessageIndexInternal() {
         removedFiles,
         removedMessages,
         compacted,
+        availabilityChanged,
+        deferredFiles: [...deferredArchives],
         ...getMessageIndexSummary()
     };
 }
 
-function syncMessageIndex() {
-    if (syncPromise) return syncPromise;
-    syncPromise = syncMessageIndexInternal().finally(() => {
+function syncMessageIndex({ files } = {}) {
+    if (syncPromise) return Array.isArray(files) ? syncPromise.then(() => syncMessageIndex({ files })) : syncPromise;
+    syncPromise = syncMessageIndexInternal(files).finally(() => {
         syncPromise = null;
     });
     return syncPromise;
@@ -535,22 +709,31 @@ function stopMessageIndexWatcher() {
 }
 
 function getMessageIndexSummary() {
+    if (cachedSummary) {
+        return { totalCount: cachedSummary.totalCount, members: [...cachedSummary.members] };
+    }
     const db = getDatabase();
-    const totalCount = Number(db.prepare('SELECT COUNT(*) AS count FROM messages').get()?.count) || 0;
-    const members = db.prepare('SELECT DISTINCT member_name FROM messages ORDER BY member_name COLLATE NOCASE')
-        .all()
+    const query = buildQueryConditions({}, false, false, deferredArchives);
+    const totalCount = Number(db.prepare(`SELECT COUNT(*) AS count FROM messages ${query.sql}`).get(...query.params)?.count) || 0;
+    const members = db.prepare(`SELECT DISTINCT member_name FROM messages ${query.sql} ORDER BY member_name COLLATE NOCASE`)
+        .all(...query.params)
         .map(row => String(row.member_name || ''))
         .filter(Boolean);
-    return { totalCount, members };
+    cachedSummary = { totalCount, members };
+    return { totalCount, members: [...members] };
 }
 
 function escapeLike(value) {
     return String(value || '').replace(/[\\%_]/g, match => `\\${match}`);
 }
 
-function buildQueryConditions(filters = {}, includeCursor = true, useTrigrams = false) {
+function buildQueryConditions(filters = {}, includeCursor = true, useTrigrams = false, unavailableArchives) {
     const where = [];
     const params = [];
+    if (unavailableArchives?.size) {
+        where.push('messages.file_id NOT IN (SELECT file_id FROM message_files WHERE path IN (SELECT value FROM json_each(?)))');
+        params.push(JSON.stringify([...unavailableArchives]));
+    }
     const member = String(filters.member || '').trim();
     if (member && member !== 'all') {
         where.push('member_name = ?');
@@ -689,24 +872,35 @@ function readIndexedRecord(row, source) {
 function hydrateIndexedRows(rows, options = {}) {
     const wholeFiles = options.wholeFiles === true;
     const sources = new Map();
+    const unavailable = new Set(deferredArchives);
+    const records = [];
 
     try {
-        return rows.map(row => {
-            let source = sources.get(row.source_path);
-            if (!source) {
-                source = wholeFiles
-                    ? fs.readFileSync(row.source_path)
-                    : fs.openSync(row.source_path, 'r');
-                sources.set(row.source_path, source);
+        for (const row of rows) {
+            if (unavailable.has(row.source_path)) {
+                if (options.preserveMissing) records.push(null);
+                continue;
             }
-            return {
-                ...readIndexedRecord(row, source),
-                indexId: row.id,
-                sourcePath: row.source_path,
-                fileName: path.basename(row.source_path),
-                memberName: row.member_name
-            };
-        });
+            let source = sources.get(row.source_path);
+            try {
+                if (source === undefined) {
+                    source = wholeFiles ? fs.readFileSync(row.source_path) : fs.openSync(row.source_path, 'r');
+                    sources.set(row.source_path, source);
+                }
+                records.push({
+                    ...readIndexedRecord(row, source),
+                    indexId: row.id,
+                    sourcePath: row.source_path,
+                    fileName: path.basename(row.source_path),
+                    memberName: row.member_name
+                });
+            } catch (error) {
+                if (!deferredReadErrors.has(error?.code) && error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+                unavailable.add(row.source_path);
+                if (options.preserveMissing) records.push(null);
+            }
+        }
+        return records;
     } finally {
         if (!wholeFiles) {
             for (const handle of sources.values()) {
@@ -734,11 +928,19 @@ function getMessageIndexContext(payload = {}) {
         if (!center || (key && String(center.message_key) !== key) || (payload.memberName && center.member_name !== payload.memberName)) {
             throw new Error('目标消息已不在索引中，请刷新检索结果');
         }
+        if (deferredArchives.has(center.source_path)) {
+            throw new Error('目标消息所在归档暂不可用，请稍后重试');
+        }
         const asc = payload.sortOrder === 'asc';
+        const deferredList = deferredArchives.size ? JSON.stringify([...deferredArchives]) : '';
+        const deferredFilter = deferredList
+            ? 'messages.file_id NOT IN (SELECT file_id FROM message_files WHERE path IN (SELECT value FROM json_each(?))) AND '
+            : '';
+        const deferredParams = deferredList ? [deferredList] : [];
         const neighbors = (operator, direction) => db.prepare(`${select}
-            WHERE (sort_time, messages.id) ${operator} (?, ?)
+            WHERE ${deferredFilter}(sort_time, messages.id) ${operator} (?, ?)
             ORDER BY sort_time ${direction}, messages.id ${direction} LIMIT ?
-        `).all(center.sort_time, center.id, radius + 1);
+        `).all(...deferredParams, center.sort_time, center.id, radius + 1);
         const before = neighbors(asc ? '<' : '>', asc ? 'DESC' : 'ASC');
         const after = neighbors(asc ? '>' : '<', asc ? 'ASC' : 'DESC');
         const rows = [...before.slice(0, radius).reverse(), center, ...after.slice(0, radius)];
@@ -749,8 +951,16 @@ function getMessageIndexContext(payload = {}) {
             nextCursor: after.length > radius ? cursorFor(rows.at(-1)) : null
         };
     }
-    const target = db.prepare('SELECT id, file_id, sort_time FROM messages WHERE id = ?').get(id);
+    const target = db.prepare(`
+        SELECT messages.id, messages.file_id, messages.sort_time, message_files.path AS source_path
+        FROM messages
+        JOIN message_files ON message_files.file_id = messages.file_id
+        WHERE messages.id = ?
+    `).get(id);
     if (!target) throw new Error('目标消息已不在索引中，请刷新检索结果');
+    if (deferredArchives.has(target.source_path)) {
+        throw new Error('目标消息所在归档暂不可用，请稍后重试');
+    }
     const select = `SELECT messages.id, message_files.path AS source_path, member_name,
         record_offset, record_length FROM messages
         JOIN message_files ON message_files.file_id = messages.file_id`;
@@ -763,11 +973,27 @@ function getMessageIndexContext(payload = {}) {
     return { records: hydrateIndexedRows([...before, center, ...neighbors('>', 'ASC')]), targetId: id };
 }
 
+function getCachedQueryCount(db, countQuery) {
+    const cacheKey = `${countQuery.sql}\0${JSON.stringify(countQuery.params)}`;
+    if (cachedQueryCounts.has(cacheKey)) {
+        const count = cachedQueryCounts.get(cacheKey);
+        cachedQueryCounts.delete(cacheKey);
+        cachedQueryCounts.set(cacheKey, count);
+        return count;
+    }
+    const count = Number(db.prepare(`SELECT COUNT(*) AS count FROM messages ${countQuery.sql}`).get(...countQuery.params)?.count) || 0;
+    cachedQueryCounts.set(cacheKey, count);
+    while (cachedQueryCounts.size > QUERY_COUNT_CACHE_MAX_ENTRIES) {
+        cachedQueryCounts.delete(cachedQueryCounts.keys().next().value);
+    }
+    return count;
+}
+
 function queryMessageIndexPage(filters = {}) {
     const db = getDatabase();
     const limit = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.trunc(Number(filters.limit) || DEFAULT_PAGE_SIZE)));
-    const query = buildQueryConditions(filters, true, hasTrigramSearch);
-    const countQuery = buildQueryConditions(filters, false, hasTrigramSearch);
+    const query = buildQueryConditions(filters, true, hasTrigramSearch, deferredArchives);
+    const countQuery = buildQueryConditions(filters, false, hasTrigramSearch, deferredArchives);
     const direction = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
     const rows = db.prepare(`
         SELECT messages.id, message_files.path AS source_path, member_name, sort_time,
@@ -778,7 +1004,7 @@ function queryMessageIndexPage(filters = {}) {
         ORDER BY sort_time ${direction}, messages.id ${direction}
         LIMIT ?
     `).all(...query.params, limit + 1);
-    const totalCount = Number(db.prepare(`SELECT COUNT(*) AS count FROM messages ${countQuery.sql}`).get(...countQuery.params)?.count) || 0;
+    const totalCount = getCachedQueryCount(db, countQuery);
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     const records = hydrateIndexedRows(pageRows);
@@ -865,13 +1091,13 @@ function queryLatestSenderRecords(db, whereSql, params = []) {
         WHERE row_number = 1
         ORDER BY message_count DESC, sort_time DESC
     `).all(...params);
-    const records = hydrateIndexedRows(rows);
+    const records = hydrateIndexedRows(rows, { preserveMissing: true });
     return rows.map((row, index) => ({ row, record: records[index] }));
 }
 
 function queryDateAnalysis(db, payload) {
     const filters = payload?.filters || {};
-    const query = buildQueryConditions({ member: filters.member, roomType: filters.roomType, channelIds: filters.channelIds }, false);
+    const query = buildQueryConditions({ member: filters.member, roomType: filters.roomType, channelIds: filters.channelIds }, false, false, deferredArchives);
     const memberNames = Array.from(new Set(Array.isArray(payload?.memberNames) ? payload.memberNames.map(String).filter(Boolean) : []));
     const memberIds = Array.from(new Set(Array.isArray(payload?.memberIds) ? payload.memberIds.map(String).filter(Boolean) : []));
     const memberChecks = ['is_reply = 1', 'sender_name = member_name'];
@@ -906,7 +1132,7 @@ function queryDateAnalysis(db, payload) {
 }
 
 function querySpeechAnalysis(db, payload) {
-    const query = buildQueryConditions(payload?.filters || {}, false, hasTrigramSearch);
+    const query = buildQueryConditions(payload?.filters || {}, false, hasTrigramSearch, deferredArchives);
     const whereSql = appendAnalysisCondition(query, "message_type <> 'GIFT_TEXT' AND sender_name <> ''");
     const latestRecords = queryLatestSenderRecords(db, whereSql, query.params);
 
@@ -930,7 +1156,7 @@ function querySpeechAnalysis(db, payload) {
 }
 
 function queryGiftAnalysis(db, payload) {
-    const query = buildQueryConditions(payload?.filters || {}, false, hasTrigramSearch);
+    const query = buildQueryConditions(payload?.filters || {}, false, hasTrigramSearch, deferredArchives);
     const whereSql = appendAnalysisCondition(query, "message_type = 'GIFT_TEXT'");
     const rows = db.prepare(`
         SELECT messages.id, messages.file_id, message_files.path AS source_path, member_name,
@@ -1030,14 +1256,16 @@ function getReplyTargetName(record) {
 
 function queryInteractionAnalysis(db, payload) {
     const filters = payload?.filters || {};
-    const memberQuery = buildQueryConditions({ member: filters.member, roomType: filters.roomType, channelIds: filters.channelIds }, false);
+    const memberQuery = buildQueryConditions({ member: filters.member, roomType: filters.roomType, channelIds: filters.channelIds }, false, false, deferredArchives);
+    const available = buildQueryConditions({}, false, false, deferredArchives);
+    const sendersWhere = appendAnalysisCondition(available, "sender_name <> ''");
     const aliasRows = db.prepare(`
         SELECT sender_name, user_id, MAX(sort_time) AS latest_time
         FROM messages
-        WHERE sender_name <> ''
+        ${sendersWhere}
         GROUP BY sender_name, user_id
-    `).all();
-    const latestRecords = queryLatestSenderRecords(db, "WHERE sender_name <> ''");
+    `).all(...available.params);
+    const latestRecords = queryLatestSenderRecords(db, sendersWhere, available.params);
     const replyWhere = appendAnalysisCondition(memberQuery, "message_type IN ('REPLY', 'GIFTREPLY', 'AUDIO_REPLY', 'AUDIO_GIFT_REPLY')");
     const replyRows = db.prepare(`
         SELECT reply_target_name
@@ -1101,26 +1329,33 @@ function queryMessageAnalysis(payload = {}) {
 
 function getAllMessageIndexRecords() {
     const db = getDatabase();
+    const query = buildQueryConditions({}, false, false, deferredArchives);
     const rows = db.prepare(`
         SELECT messages.id, message_files.path AS source_path, member_name,
             record_offset, record_length
         FROM messages
         JOIN message_files ON message_files.file_id = messages.file_id
+        ${query.sql}
         ORDER BY sort_time ASC, messages.id ASC
-    `).all();
+    `).all(...query.params);
     return hydrateIndexedRows(rows, { wholeFiles: true });
 }
 
 function closeMessageIndex() {
     stopMessageIndexWatcher();
+    invalidateMessageIndexSummary();
+    archiveHashStates.clear();
+    deferredArchives.clear();
     if (!database) return;
     database.close();
     database = null;
+    hasCompletedFullSync = false;
     hasTrigramSearch = false;
 }
 
 module.exports = {
     configureMessageIndexStorage,
+    noteArchiveAppend,
     syncMessageIndex,
     startMessageIndexWatcher,
     stopMessageIndexWatcher,

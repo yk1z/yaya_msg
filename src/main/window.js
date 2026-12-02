@@ -127,7 +127,7 @@ function createWindow() {
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
         if (deepLinkHandler && deepLinkHandler(url)) return { action: 'deny' };
         if (isSafeExternalUrl(url)) {
-            shell.openExternal(url);
+            void Promise.resolve(shell.openExternal(url)).catch(() => {});
         }
         return { action: 'deny' };
     });

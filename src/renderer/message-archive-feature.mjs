@@ -2151,7 +2151,7 @@ export function createMessageArchive({
     let messageIndexAutoRefreshTimer = null;
     ipcRenderer.on?.('message-index-updated', (event, result = {}) => {
         window.__messageDataDirty = true;
-        if ((Number(result.removedMessages) || 0) <= 0 || getView() !== 'messages') return;
+        if ((!result.availabilityChanged && (Number(result.removedMessages) || 0) <= 0) || getView() !== 'messages') return;
 
         if (messageIndexAutoRefreshTimer) clearTimeout(messageIndexAutoRefreshTimer);
         messageIndexAutoRefreshTimer = setTimeout(() => {
@@ -2160,7 +2160,7 @@ export function createMessageArchive({
             window.__messageDataDirty = false;
             Promise.resolve(loadWebMessageData()).catch(error => {
                 window.__messageDataDirty = true;
-                console.warn('消息删除后的索引刷新失败:', error);
+                console.warn('归档变更后的索引刷新失败:', error);
             });
         }, 600);
     });

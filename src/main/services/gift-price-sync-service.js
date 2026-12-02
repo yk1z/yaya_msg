@@ -54,7 +54,20 @@ function syncGiftPrices(payload) {
                 return revision === bundled.revision ? bundled : { ...bundled, prices, revision, updatedAt: fs.statSync(source).mtime.toISOString() };
             },
             readCache: () => fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile, 'utf8')) : null,
-            writeCache(value) { fs.writeFileSync(cacheFile + '.tmp', JSON.stringify(value)); fs.renameSync(cacheFile + '.tmp', cacheFile); }
+            writeCache(value) {
+                fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+                const tempPath = `${cacheFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+                try {
+                    fs.writeFileSync(tempPath, JSON.stringify(value), 'utf8');
+                    fs.renameSync(tempPath, cacheFile);
+                } catch (error) {
+                    try {
+                        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+                    } catch (_) {
+                    }
+                    throw error;
+                }
+            }
         });
     }
     return shared.sync({ force: payload?.force === true });

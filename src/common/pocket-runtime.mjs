@@ -17,6 +17,26 @@ const MEET48_APP_BUILD = '2602062';
 const MEET48_BUNDLE_ID = 'com.dapp.meet48';
 const MEET48_APP_ID = '2e63a31eac9d056755b0f83b89ef6674';
 const INVOICE_UPSTREAM_TIMEOUT_MS = 15 * 1000;
+const DEFAULT_FETCH_TIMEOUT_MS = 25 * 1000;
+
+async function withFetchTimeout(timeoutMs, executor, timeoutMessage = '网络请求超时，请稍后重试') {
+    const limit = timeoutMs === undefined ? DEFAULT_FETCH_TIMEOUT_MS : Math.max(0, Number(timeoutMs) || 0);
+    const controller = limit > 0 && typeof AbortController === 'function' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), limit) : null;
+    timeoutId?.unref?.();
+    try {
+        return await executor(controller ? controller.signal : undefined);
+    } catch (error) {
+        if (controller?.signal.aborted) {
+            const timeoutError = new Error(timeoutMessage, { cause: error });
+            timeoutError.isTimeout = true;
+            throw timeoutError;
+        }
+        throw error;
+    } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+    }
+}
 
 let deviceId = '';
 const live48QrLoginSessions = new Map();
@@ -126,14 +146,17 @@ function parseLive48AccountInfoFromHtml(html = '') {
 
 async function fetchLive48AccountInfo(cookie) {
     if (!cookie) return null;
-    const response = await fetch('https://live.48.cn/', {
-        headers: {
-            Cookie: cookie,
-            Referer: 'https://live.48.cn/'
-        }
+    return withFetchTimeout(DEFAULT_FETCH_TIMEOUT_MS, async (signal) => {
+        const response = await fetch('https://live.48.cn/', {
+            headers: {
+                Cookie: cookie,
+                Referer: 'https://live.48.cn/'
+            },
+            ...(signal ? { signal } : {})
+        });
+        if (!response.ok) return null;
+        return parseLive48AccountInfoFromHtml(await response.text());
     });
-    if (!response.ok) return null;
-    return parseLive48AccountInfoFromHtml(await response.text());
 }
 
 function createHeaders(token, pa) {
@@ -532,9 +555,12 @@ function parseJsonPreservingLargeNumbers(text) {
 
 async function postJson(url, payload, headers, options = {}) {
     if (new URL(url).hostname === 'pocketapi.48.cn') headers = applyPocketClientHeaders(headers);
-    const timeoutMs = Math.max(0, Number(options.timeoutMs) || 0);
-    const controller = timeoutMs > 0 ? new AbortController() : null;
+    const timeoutMs = options.timeoutMs === undefined
+        ? DEFAULT_FETCH_TIMEOUT_MS
+        : Math.max(0, Number(options.timeoutMs) || 0);
+    const controller = timeoutMs > 0 && typeof AbortController === 'function' ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    timeoutId?.unref?.();
     let response;
     let text;
     const rawNumericKeys = new Set(Array.isArray(options.rawNumericKeys) ? options.rawNumericKeys : []);
@@ -589,15 +615,18 @@ async function postJson(url, payload, headers, options = {}) {
     return { status: response.status, data };
 }
 
-async function getText(url, headers) {
+async function getText(url, headers, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
     if (new URL(url).hostname === 'pocketapi.48.cn') headers = applyPocketClientHeaders(headers);
-    const response = await fetch(url, buildRuntimeFetchInit(headers));
-    if (isBrowserFetchRuntime() && !response.ok) {
-        const httpError = new Error(`HTTP ${response.status}`);
-        httpError.httpStatus = response.status;
-        throw httpError;
-    }
-    return response.text();
+    return withFetchTimeout(timeoutMs, async (signal) => {
+        const init = buildRuntimeFetchInit(headers, signal ? { signal } : {});
+        const response = await fetch(url, init);
+        if (isBrowserFetchRuntime() && !response.ok) {
+            const httpError = new Error(`HTTP ${response.status}`);
+            httpError.httpStatus = response.status;
+            throw httpError;
+        }
+        return response.text();
+    });
 }
 
 function parseMaskWordsText(text) {
@@ -627,8 +656,13 @@ async function fetchPocketMaskWords({ token, pa, clientTime = 0 } = {}) {
 
     const url = new URL('https://pocketapi.48.cn/home/api/check/maskword');
     url.searchParams.set('clientTime', String(Number(clientTime) || 0));
-    const response = await fetch(url.toString(), { headers: applyPocketClientHeaders(createArea48Headers(token, pa)) });
-    const data = await response.json();
+    const { response, data } = await withFetchTimeout(DEFAULT_FETCH_TIMEOUT_MS, async (signal) => {
+        const res = await fetch(url.toString(), {
+            headers: applyPocketClientHeaders(createArea48Headers(token, pa)),
+            ...(signal ? { signal } : {})
+        });
+        return { response: res, data: await res.json() };
+    });
     if (!(response.status === 200 && (data?.status === 200 || data?.success))) {
         return apiError({ status: response.status, data }, '获取屏蔽词配置失败');
     }
@@ -749,21 +783,23 @@ async function loginCheckToken({ token, pa }) {
 async function loginCreateQr() {
     const browserId = createLive48BrowserId();
     const initialCookie = mergeCookieHeader('', [], { browser: browserId });
-    const response = await fetch('https://live.48.cn/Public/create_code/', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'X-Requested-With': 'XMLHttpRequest',
-            Referer: 'https://live.48.cn/',
-            Cookie: initialCookie
-        },
-        body: new URLSearchParams({
-            data: browserId,
-            timestamp: String(Date.now())
-        }).toString()
+    const { response, data } = await withFetchTimeout(DEFAULT_FETCH_TIMEOUT_MS, async (signal) => {
+        const res = await fetch('https://live.48.cn/Public/create_code/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'X-Requested-With': 'XMLHttpRequest',
+                Referer: 'https://live.48.cn/',
+                Cookie: initialCookie
+            },
+            body: new URLSearchParams({
+                data: browserId,
+                timestamp: String(Date.now())
+            }).toString(),
+            ...(signal ? { signal } : {})
+        });
+        return { response: res, data: await res.json().catch(() => null) };
     });
-
-    const data = await response.json().catch(() => null);
     if (!response.ok || !data || data.status !== '00' || !data.code || !data.desc) {
         return {
             success: false,
@@ -796,18 +832,20 @@ async function loginPollQr({ code } = {}) {
         return { success: false, loggedIn: false, expired: true, msg: '二维码已过期，请重新生成' };
     }
 
-    const response = await fetch('https://live.48.cn/Base/checklogin/', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'X-Requested-With': 'XMLHttpRequest',
-            Referer: 'https://live.48.cn/',
-            Cookie: session.cookie
-        },
-        body: new URLSearchParams({ data: normalizedCode }).toString()
+    const { response, data } = await withFetchTimeout(DEFAULT_FETCH_TIMEOUT_MS, async (signal) => {
+        const res = await fetch('https://live.48.cn/Base/checklogin/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'X-Requested-With': 'XMLHttpRequest',
+                Referer: 'https://live.48.cn/',
+                Cookie: session.cookie
+            },
+            body: new URLSearchParams({ data: normalizedCode }).toString(),
+            ...(signal ? { signal } : {})
+        });
+        return { response: res, data: await res.json().catch(() => null) };
     });
-
-    const data = await response.json().catch(() => null);
     session.cookie = mergeCookieHeader(session.cookie, getSetCookieList(response.headers));
     if (response.ok && data && data.status === '00') {
         const accountInfo = await fetchLive48AccountInfo(session.cookie)
@@ -890,6 +928,65 @@ async function fetchRoomMessages({ channelId, serverId, token, pa, nextTime = 0,
         return { success: true, data: response.data, usedServerId: finalServerId };
     }
     return apiError(response);
+}
+
+function requestRoomInfo(channelId, token, pa) {
+    return postJson('https://pocketapi.48.cn/im/api/v1/im/team/room/info',
+        { channelId }, createFriendshipHeaders(token, pa), { largeNumbers: true });
+}
+
+async function fetchRoomReadingAccess({ channelId, token, pa }, { desktopRoomAccess } = {}) {
+    if (!desktopRoomAccess) return { success: false, msg: '请在桌面版查看小房间权限' };
+    if (!token) return missingToken();
+    const id = String(channelId || '').trim();
+    if (!/^[1-9]\d{0,31}$/.test(id)) return { success: false, msg: '缺少有效的小房间 ID' };
+    const response = await requestRoomInfo(id, token, pa);
+    const data = response.data;
+    const status = Number(data?.status);
+    if (response.status !== 200) return { success: false, msg: apiError(response, '无法核对小房间权限').msg };
+    const channelInfo = data?.content?.channelInfo;
+    const returnedChannelId = String(channelInfo?.channelId ?? channelInfo?.id ?? '');
+    const sendText = data?.content?.userFunction?.sendText;
+    const valid = status === 200 ? data?.success !== false && data?.content?.success !== false
+        : status === 2001 || status === 2002;
+    const posting = valid && returnedChannelId === id && typeof sendText === 'boolean' ? { sendText } : {};
+    let access = data?.content?.channelAccess;
+    if (status === 2001) {
+        try { access = parseJsonPreservingLargeNumbers(getApiMessage(data)) || access; } catch {}
+    }
+    const tip = typeof access?.tip === 'string' ? access.tip.trim() : '';
+    if (status === 2002 || tip) {
+        const msg = tip || getApiMessage(data) || '需要满足小房间的进入条件';
+        const mode = data?.content?.channelInfo?.pocketAccessMode ?? access?.pocketAccessMode;
+        const reason = Number(mode) === 2 || msg.includes('鸡腿') ? 'gift' : undefined;
+        return { success: true, access: 'restricted', msg, ...posting, ...(reason ? { reason } : {}) };
+    }
+    if (access || status === 2001) {
+        const question = typeof access?.question === 'string' ? access.question.trim() : '';
+        const questionId = String(access?.questionId ?? '').trim();
+        if (question && questionId) return { success: true, access: 'question', question, questionId, ...posting };
+        return { success: false, msg: '未能取得完整的入房问题，请重试' };
+    }
+    if (status === 200 && data?.success !== false && data?.content?.success !== false) {
+        if (returnedChannelId === id) return { success: true, access: 'allowed', ...posting };
+        return { success: false, msg: '口袋返回的频道信息与当前房间不一致，请重试' };
+    }
+    const { msg } = apiError(response, '无法核对小房间权限');
+    return { success: false, msg: /^ok$/i.test(msg) ? '无法核对小房间权限，请重试' : msg };
+}
+
+async function verifyRoomReadingAnswer({ questionId, answer, token, pa }, { desktopRoomAccess } = {}) {
+    if (!desktopRoomAccess) return { success: false, msg: '请在桌面版回答入房问题' };
+    if (!token) return missingToken();
+    const id = String(questionId ?? '').trim();
+    const text = typeof answer === 'string' ? answer : '';
+    if (!id || !text.trim()) return { success: false, msg: '请输入答案' };
+    const response = await postJson('https://pocketapi.48.cn/im/api/v1/team/channel/question/answer/verify',
+        { questionId: id, answer: text }, createFriendshipHeaders(token, pa));
+    if (response.status === 200 && response.data?.status === 200 && response.data?.success !== false) {
+        return { success: true };
+    }
+    return { success: false, msg: apiError(response, '答案未能通过验证').msg };
 }
 
 async function fetchPrivateMessageList({ token, pa, lastTime }) {
@@ -1471,22 +1568,25 @@ async function fetchOpenLiveParticipantsUncached({ token, pa, liveId, pageId = '
             const pageToken = extractInputValue(html, 'param');
             if (videoId && clubId && pageToken) {
                 try {
-                    const memberResponse = await fetch('https://live.48.cn/Index/ajax_getmemberhot/', {
-                        method: 'POST',
-                        headers: {
-                            ...pageHeaders,
-                            Origin: 'https://live.48.cn',
-                            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                            'X-Requested-With': 'XMLHttpRequest'
-                        },
-                        body: new URLSearchParams({
-                            act: 'default',
-                            video_id: videoId,
-                            token: pageToken,
-                            club_id: clubId
-                        }).toString()
+                    const memberData = await withFetchTimeout(DEFAULT_FETCH_TIMEOUT_MS, async (signal) => {
+                        const memberResponse = await fetch('https://live.48.cn/Index/ajax_getmemberhot/', {
+                            method: 'POST',
+                            headers: {
+                                ...pageHeaders,
+                                Origin: 'https://live.48.cn',
+                                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                                'X-Requested-With': 'XMLHttpRequest'
+                            },
+                            body: new URLSearchParams({
+                                act: 'default',
+                                video_id: videoId,
+                                token: pageToken,
+                                club_id: clubId
+                            }).toString(),
+                            ...(signal ? { signal } : {})
+                        });
+                        return memberResponse.json().catch(() => null);
                     });
-                    const memberData = await memberResponse.json().catch(() => null);
                     const participants = (Array.isArray(memberData?.desc) ? memberData.desc : [])
                         .map(item => ({
                             name: String(item?.memberName || '').trim(),
@@ -1718,12 +1818,15 @@ async function uploadPocketImage({ token, pa, fileName, mimeType, dataBase64, fr
     headers.delete('Content-Type');
     headers.delete('Host');
 
-    const response = await fetch('https://pfile.48.cn/filesystem/upload/image', {
-        method: 'POST',
-        headers,
-        body: formData
-    });
-    const text = await response.text();
+    const { response, text } = await withFetchTimeout(60_000, async (signal) => {
+        const res = await fetch('https://pfile.48.cn/filesystem/upload/image', {
+            method: 'POST',
+            headers,
+            body: formData,
+            ...(signal ? { signal } : {})
+        });
+        return { response: res, text: await res.text() };
+    }, '图片上传超时，请稍后重试');
     let data;
     try {
         data = JSON.parse(text);
@@ -2438,16 +2541,18 @@ async function fetchFlipCustomIndexV1({ token, pa, memberId }) {
 
 async function fetchInvoiceTips({ token } = {}) {
     if (!token) return missingToken();
-    const response = await fetch(
-        'https://pocketapi.48.cn/invoice/api/v1/invoice/tips',
-        buildRuntimeFetchInit(applyPocketClientHeaders(createInvoiceHeaders()))
-    );
-    if (isBrowserFetchRuntime() && !response.ok) {
-        const httpError = new Error(`HTTP ${response.status}`);
-        httpError.httpStatus = response.status;
-        throw httpError;
-    }
-    const text = await response.text();
+    const { response, text } = await withFetchTimeout(INVOICE_UPSTREAM_TIMEOUT_MS, async (signal) => {
+        const res = await fetch(
+            'https://pocketapi.48.cn/invoice/api/v1/invoice/tips',
+            buildRuntimeFetchInit(applyPocketClientHeaders(createInvoiceHeaders()), signal ? { signal } : {})
+        );
+        if (isBrowserFetchRuntime() && !res.ok) {
+            const httpError = new Error(`HTTP ${res.status}`);
+            httpError.httpStatus = res.status;
+            throw httpError;
+        }
+        return { response: res, text: await res.text() };
+    }, '获取开票提示超时，请稍后重试');
     const data = text ? JSON.parse(text) : null;
     if (response.status === 200 && data?.status === 200) {
         return { success: true, content: data.content };
@@ -2566,12 +2671,15 @@ async function applyElectronicInvoice({
 }
 
 async function requestElectionVoteApi(method, path, payload = {}, body = {}, options = {}) {
-    const response = await fetch(`https://voteapi.48.cn/election-vote/api/v1${path}`, {
-        method,
-        headers: createElectionVoteHeaders(payload, options),
-        body: method === 'GET' ? undefined : JSON.stringify(body || {})
+    const { response, text } = await withFetchTimeout(DEFAULT_FETCH_TIMEOUT_MS, async (signal) => {
+        const res = await fetch(`https://voteapi.48.cn/election-vote/api/v1${path}`, {
+            method,
+            headers: createElectionVoteHeaders(payload, options),
+            body: method === 'GET' ? undefined : JSON.stringify(body || {}),
+            ...(signal ? { signal } : {})
+        });
+        return { response: res, text: await res.text() };
     });
-    const text = await response.text();
     let data = null;
     if (text) {
         try {
@@ -2927,6 +3035,8 @@ const pocketMethods = Object.freeze({
     checkIn,
     switchBigSmall,
     fetchRoomMessages,
+    fetchRoomReadingAccess,
+    verifyRoomReadingAnswer,
     fetchRoomEssenceMessages,
     fetchPrivateMessageList,
     fetchPrivateMessageInfo,

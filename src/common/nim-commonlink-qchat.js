@@ -8,6 +8,7 @@ const { normalizeRoomVoiceEvent } = require('./room-voice-event');
 const { createNimSubscriptionQueue } = require('./nim-subscription-queue');
 
 const DEFAULT_LBS_URL = 'https://lbs.netease.im/lbs/conf.jsp';
+const MAX_RECEIVE_BUFFER_BYTES = 16 * 1024 * 1024;
 const RSA_KEY_VERSION = 0;
 const RSA_PUBLIC_KEY = crypto.createPublicKey({
     key: Buffer.from(
@@ -130,7 +131,10 @@ function decodePacket(raw, options = {}) {
     if (tag & 1) {
         if (body.length < 4) throw new Error('QChat 压缩数据不完整');
         const expectedLength = body.readInt32LE(0);
-        body = zlib.inflateSync(body.subarray(4));
+        if (expectedLength < 0 || expectedLength > MAX_RECEIVE_BUFFER_BYTES) {
+            throw new Error('QChat 压缩数据长度超限');
+        }
+        body = zlib.inflateSync(body.subarray(4), { maxOutputLength: MAX_RECEIVE_BUFFER_BYTES });
         if (body.length !== expectedLength) throw new Error('QChat 压缩数据长度不一致');
     }
     return { serviceId, commandId, serial, resultCode, body };
@@ -144,24 +148,35 @@ function decodeEmbeddedPacket(raw) {
 
 class Rc4Stream {
     constructor(key) {
-        this.state = Uint8Array.from({ length: 256 }, (_, index) => index);
+        const s = Uint8Array.from({ length: 256 }, (_, index) => index);
+        this.state = s;
         this.x = 0;
         this.y = 0;
         let cursor = 0;
         for (let index = 0; index < 256; index += 1) {
-            cursor = (cursor + this.state[index] + key[index % key.length]) & 0xff;
-            [this.state[index], this.state[cursor]] = [this.state[cursor], this.state[index]];
+            cursor = (cursor + s[index] + key[index % key.length]) & 0xff;
+            const tmp = s[index];
+            s[index] = s[cursor];
+            s[cursor] = tmp;
         }
     }
 
     apply(input) {
+        const s = this.state;
+        let x = this.x;
+        let y = this.y;
         const output = Buffer.allocUnsafe(input.length);
         for (let index = 0; index < input.length; index += 1) {
-            this.x = (this.x + 1) & 0xff;
-            this.y = (this.y + this.state[this.x]) & 0xff;
-            [this.state[this.x], this.state[this.y]] = [this.state[this.y], this.state[this.x]];
-            output[index] = input[index] ^ this.state[(this.state[this.x] + this.state[this.y]) & 0xff];
+            x = (x + 1) & 0xff;
+            const sx = s[x];
+            y = (y + sx) & 0xff;
+            const sy = s[y];
+            s[x] = sy;
+            s[y] = sx;
+            output[index] = input[index] ^ s[(sx + sy) & 0xff];
         }
+        this.x = x;
+        this.y = y;
         return output;
     }
 }
@@ -194,6 +209,30 @@ function parseTcpAddress(value) {
     return { host, port };
 }
 
+function parseTcpAddressStrings(values, invalidMessage) {
+    const result = [];
+    const seen = new Set();
+    for (const value of Array.isArray(values) ? values : []) {
+        const text = String(value || '').trim();
+        if (!text) continue;
+        try {
+            const parsed = parseTcpAddress(text);
+            const normalizedKey = `${parsed.host}:${parsed.port}`;
+            if (seen.has(normalizedKey)) continue;
+            seen.add(normalizedKey);
+            result.push(text);
+        } catch {
+        }
+    }
+    if (!result.length) throw new Error(invalidMessage);
+    return result;
+}
+
+function isRetryableConnectError(error) {
+    if (!error) return true;
+    return !(typeof error.code === 'number' && error.code >= 300 && error.code < 500);
+}
+
 function protocolError(message, code) {
     const error = new Error(`${message}：${code}`);
     error.code = code;
@@ -206,6 +245,7 @@ class CommonlinkSession {
         this.loginPacket = options.loginPacket;
         this.loginServiceId = options.loginServiceId;
         this.loginCommandId = options.loginCommandId;
+        this.connectTimeoutMs = Number(options.connectTimeoutMs) > 0 ? Number(options.connectTimeoutMs) : 20_000;
         this.onPacket = options.onPacket;
         this.onClose = options.onClose;
         this.onDiagnostic = options.onDiagnostic;
@@ -229,13 +269,18 @@ class CommonlinkSession {
         await new Promise((resolve, reject) => {
             let loginSent = false;
             let settled = false;
+            const settleError = error => {
+                if (settled) return;
+                settled = true;
+                reject(error);
+            };
             const timer = setTimeout(() => {
                 const error = new Error('云信连接超时');
                 error.code = 'ETIMEDOUT'; error.reason = 'connect-timeout';
                 this.closeError = error;
-                if (!settled) reject(error);
+                settleError(error);
                 this.socket?.destroy();
-            }, 20_000);
+            }, this.connectTimeoutMs);
             timer.unref?.();
 
             this.socket = net.createConnection(parseTcpAddress(this.address));
@@ -250,13 +295,20 @@ class CommonlinkSession {
             this.socket.on('data', chunk => {
                 try {
                     this.receiveBuffer = Buffer.concat([this.receiveBuffer, this.decryptor.apply(chunk)]);
+                    if (this.receiveBuffer.length > MAX_RECEIVE_BUFFER_BYTES) throw new Error('QChat 接收缓冲区超限');
                     while (this.receiveBuffer.length) {
                         const length = readVarint(this.receiveBuffer);
-                        if (!length) break;
+                        if (!length) {
+                            if (this.receiveBuffer.length >= 5) throw new Error('QChat 数据包长度无效');
+                            break;
+                        }
                         const packetLength = length.size + length.value;
+                        if (packetLength > MAX_RECEIVE_BUFFER_BYTES) throw new Error('QChat 数据包过大');
                         if (this.receiveBuffer.length < packetLength) break;
                         const raw = this.receiveBuffer.subarray(0, packetLength);
-                        this.receiveBuffer = this.receiveBuffer.subarray(packetLength);
+                        this.receiveBuffer = packetLength >= this.receiveBuffer.length
+                            ? Buffer.alloc(0)
+                            : this.receiveBuffer.subarray(packetLength);
                         let response = decodePacket(raw);
                         if (response.serviceId === 4 && [1, 2, 10, 11].includes(response.commandId) && response.body.length > 8) {
                             const embedded = decodeEmbeddedPacket(response.body.subarray(8));
@@ -296,14 +348,14 @@ class CommonlinkSession {
                     }
                 } catch (error) {
                     this.closeError = error;
-                    if (!settled) reject(error);
+                    settleError(error);
                     this.socket?.destroy(error);
                 }
             });
             this.socket.on('error', error => {
                 this.closeError = error;
                 this.#diagnostic('socket-error', { error });
-                if (!settled) reject(error);
+                settleError(error);
             });
             this.socket.on('close', () => {
                 clearTimeout(timer);
@@ -313,7 +365,7 @@ class CommonlinkSession {
                 this.#diagnostic('socket-closed', { wasConnected, error: this.closeError,
                     bytesRead: this.socket?.bytesRead, bytesWritten: this.socket?.bytesWritten });
                 this.#rejectPending(errorFromClose());
-                if (!settled) reject(errorFromClose());
+                settleError(errorFromClose());
                 if (wasConnected) this.onClose?.({ code: this.closeError?.code,
                     reason: this.closeError?.reason || (this.closeError ? typeof this.closeError.code === 'string' ? 'network-error' : 'protocol-error' : 'remote-close') });
             });
@@ -458,18 +510,52 @@ function normalizeIncomingMessage(body) {
     };
 }
 
-function buildQChatSubscriptionBody(serverId, channelId, visitor = true, subscribe = true) {
-    if (!/^\d{1,32}$/.test(String(serverId || '')) || !/^\d{1,32}$/.test(String(channelId || ''))) {
-        throw new Error('缺少有效的云信订阅房间 ID');
+function buildQChatSubscriptionsBody(rooms, visitor = true, subscribe = true) {
+    if (!Array.isArray(rooms) || !rooms.length) throw new Error('缺少有效的云信订阅房间列表');
+    const items = [];
+    for (const room of rooms) {
+        const serverId = String(room?.serverId || '');
+        const channelId = String(room?.channelId || '');
+        if (!/^\d{1,32}$/.test(serverId) || !/^\d{1,32}$/.test(channelId)) {
+            throw new Error('缺少有效的云信订阅房间 ID');
+        }
+        items.push(encodeProperties({ 1: serverId, 2: channelId }));
     }
-    return Buffer.concat([encodeProperties({ 1: visitor ? 6 : 1, 2: subscribe ? 1 : 2 }), encodeVarint(1),
-        encodeProperties({ 1: String(serverId), 2: String(channelId) })]);
+    return Buffer.concat([
+        encodeProperties({ 1: visitor ? 6 : 1, 2: subscribe ? 1 : 2 }),
+        encodeVarint(items.length),
+        ...items
+    ]);
+}
+
+function buildQChatSubscriptionBody(serverId, channelId, visitor = true, subscribe = true) {
+    return buildQChatSubscriptionsBody([{ serverId, channelId }], visitor, subscribe);
+}
+
+function buildQChatServerSubscriptionsBody(serverIds, visitor = false, subscribe = true) {
+    if (!Array.isArray(serverIds) || !serverIds.length) throw new Error('缺少有效的云信圈组 ID 列表');
+    const items = [];
+    for (const serverIdValue of serverIds) {
+        const serverId = String(serverIdValue || '');
+        if (!/^\d{1,32}$/.test(serverId)) throw new Error('缺少有效的云信圈组 ID');
+        items.push(encodeProperties({ 1: serverId }));
+    }
+    return Buffer.concat([
+        encodeProperties({ 1: visitor ? 7 : 4, 2: subscribe ? 1 : 2 }),
+        encodeVarint(items.length),
+        ...items
+    ]);
 }
 
 function buildQChatServerSubscriptionBody(serverId, visitor = false, subscribe = true) {
-    if (!/^\d{1,32}$/.test(String(serverId || ''))) throw new Error('缺少有效的云信圈组 ID');
-    return Buffer.concat([encodeProperties({ 1: visitor ? 7 : 4, 2: subscribe ? 1 : 2 }),
-        encodeVarint(1), encodeProperties({ 1: String(serverId) })]);
+    return buildQChatServerSubscriptionsBody([serverId], visitor, subscribe);
+}
+
+function parseSubscriptionFailedList(body, visitor) {
+    const list = readPropertyList(body);
+    return visitor
+        ? list.values
+        : (list.offset < body.length ? readPropertyList(body, list.offset).values : []);
 }
 
 function decodeVoiceEvents(response) {
@@ -532,6 +618,7 @@ class NimCommonlinkQChatClient {
         this.channelId = String(options.channelId || '');
         this.connected = false;
         this.destroyed = false;
+        this.addressAbortController = null;
     }
 
     async connect() {
@@ -539,69 +626,120 @@ class NimCommonlinkQChatClient {
         if (typeof this.fetchImpl !== 'function') throw new Error('当前 Node.js 环境不支持云信地址请求');
         this.destroyed = false;
         if (this.subscriptionQueue.closed) this.subscriptionQueue = createNimSubscriptionQueue(this.subscriptionTiming);
-        const address = await this.#requestNimAddress();
+        const nimAddresses = await this.#requestNimAddresses();
         if (this.destroyed) throw new Error('成员房间连接已取消');
-        this.nimSession = new CommonlinkSession({
-            address,
-            loginPacket: makePacket(2, 2, 1, encodeProperties(buildNimLoginProperties(this.appKey, this.account, this.token, this.identity))),
-            loginServiceId: 2,
-            loginCommandId: 2,
-            onClose: details => this.#handleClose('NIM', details),
-            onDiagnostic: details => this.onDiagnostic?.({ transport: 'NIM', ...details }),
-            onPacket: response => {
-                try {
-                    const notification = decodeNimCustomNotification(response);
-                    if (notification) this.onCustomNotification?.(notification);
-                } catch (error) {
-                    this.#reportError(error);
-                }
-            }
-        });
-        await this.nimSession.connect();
-        if (this.destroyed) throw new Error('成员房间连接已取消');
-        const addressResponse = await this.nimSession.request(
-            24,
-            1,
-            encodeProperties({ 1: 0 }),
-            '获取 QChat 地址失败'
-        );
-        const qchatAddresses = decodeStringArray(addressResponse.body).filter(Boolean);
-        if (this.destroyed) throw new Error('成员房间连接已取消');
-        if (!qchatAddresses.length) throw new Error('云信没有返回 QChat 连接地址');
+        try {
+            await this.#connectSessionWithFailover(
+                nimAddresses,
+                (address, connectTimeoutMs) => {
+                    const session = new CommonlinkSession({
+                        address,
+                        connectTimeoutMs,
+                        loginPacket: makePacket(2, 2, 1, encodeProperties(buildNimLoginProperties(this.appKey, this.account, this.token, this.identity))),
+                        loginServiceId: 2,
+                        loginCommandId: 2,
+                        onClose: details => this.#handleClose('NIM', details),
+                        onDiagnostic: details => this.onDiagnostic?.({ transport: 'NIM', ...details }),
+                        onPacket: response => {
+                            try {
+                                const notification = decodeNimCustomNotification(response);
+                                if (notification) this.onCustomNotification?.(notification);
+                            } catch (error) {
+                                this.#reportError(error);
+                            }
+                        }
+                    });
+                    this.nimSession = session;
+                    return session;
+                },
+                'NIM'
+            );
+            if (this.destroyed) throw new Error('成员房间连接已取消');
+            const addressResponse = await this.nimSession.request(
+                24,
+                1,
+                encodeProperties({ 1: 0 }),
+                '获取 QChat 地址失败'
+            );
+            const qchatAddresses = parseTcpAddressStrings(
+                decodeStringArray(addressResponse.body).filter(Boolean),
+                '云信没有返回 QChat 连接地址'
+            );
+            if (this.destroyed) throw new Error('成员房间连接已取消');
 
-        this.qchatSession = new CommonlinkSession({
-            address: qchatAddresses[0],
-            loginPacket: makePacket(24, 2, 1, encodeProperties(buildQChatLoginProperties(this.appKey, this.account, this.token, this.identity))),
-            loginServiceId: 24,
-            loginCommandId: 2,
-            onClose: details => this.#handleClose('QChat', details),
-            onDiagnostic: details => this.onDiagnostic?.({ transport: 'QChat', ...details }),
-            onPacket: response => {
-                try {
-                    for (const event of decodeVoiceEvents(response)) this.onVoiceEvent?.(event);
-                    if (response.serviceId === 24 && response.commandId === 11 && response.body.length) {
-                        this.onMessage?.(normalizeIncomingMessage(response.body));
-                    }
-                } catch (error) {
-                    this.#reportError(error);
+            await this.#connectSessionWithFailover(
+                qchatAddresses,
+                (address, connectTimeoutMs) => {
+                    const session = new CommonlinkSession({
+                        address,
+                        connectTimeoutMs,
+                        loginPacket: makePacket(24, 2, 1, encodeProperties(buildQChatLoginProperties(this.appKey, this.account, this.token, this.identity))),
+                        loginServiceId: 24,
+                        loginCommandId: 2,
+                        onClose: details => this.#handleClose('QChat', details),
+                        onDiagnostic: details => this.onDiagnostic?.({ transport: 'QChat', ...details }),
+                        onPacket: response => {
+                            try {
+                                for (const event of decodeVoiceEvents(response)) this.onVoiceEvent?.(event);
+                                if (response.serviceId === 24 && response.commandId === 11 && response.body.length) {
+                                    this.onMessage?.(normalizeIncomingMessage(response.body));
+                                }
+                            } catch (error) {
+                                this.#reportError(error);
+                            }
+                        }
+                    });
+                    this.qchatSession = session;
+                    return session;
+                },
+                'QChat'
+            );
+            if (this.destroyed) throw new Error('成员房间连接已取消');
+            if (!this.nimSession?.connected || !this.qchatSession?.connected) throw protocolError('云信连接在登录期间已断开', 'ECONNRESET');
+            if (this.serverId && this.channelId) await this.subscribeChannel(this.serverId, this.channelId);
+            if (this.destroyed) throw new Error('成员房间连接已取消');
+            this.connected = true;
+            this.onConnected?.();
+        } catch (error) {
+            this.connected = false;
+            this.qchatSession?.destroy();
+            this.nimSession?.destroy();
+            this.qchatSession = null;
+            this.nimSession = null;
+            throw error;
+        }
+    }
+
+    async #connectSessionWithFailover(addresses, createSession, transport) {
+        const candidates = addresses.slice(0, 3);
+        for (let index = 0; index < candidates.length; index += 1) {
+            if (this.destroyed) throw new Error('成员房间连接已取消');
+            const connectTimeoutMs = index < candidates.length - 1 ? 10_000 : 20_000;
+            const session = createSession(candidates[index], connectTimeoutMs);
+            try {
+                await session.connect();
+                return session;
+            } catch (error) {
+                session.destroy();
+                if (this.destroyed || index >= candidates.length - 1 || !isRetryableConnectError(error)) {
+                    throw error;
                 }
+                this.onDiagnostic?.({
+                    transport,
+                    phase: 'connect-failover',
+                    address: candidates[index],
+                    nextAddress: candidates[index + 1],
+                    error
+                });
             }
-        });
-        await this.qchatSession.connect();
-        if (this.destroyed) throw new Error('成员房间连接已取消');
-        if (!this.nimSession?.connected || !this.qchatSession?.connected) throw protocolError('云信连接在登录期间已断开', 'ECONNRESET');
-        if (this.serverId && this.channelId) await this.subscribeChannel(this.serverId, this.channelId);
-        if (this.destroyed) throw new Error('成员房间连接已取消');
-        this.connected = true;
-        this.onConnected?.();
+        }
     }
 
     async subscribeChannel(serverId, channelId) {
         const subscribe = async visitor => {
             const response = await this.#subscriptionRequest(visitor ? 25 : 24, visitor ? 9 : 15,
                 buildQChatSubscriptionBody(serverId, channelId, visitor), '订阅成员房间实时消息失败');
-            const list = readPropertyList(response.body);
-            const failed = visitor ? list.values : (list.offset < response.body.length ? readPropertyList(response.body, list.offset).values : []);
+            const failed = parseSubscriptionFailedList(response.body, visitor);
             if (failed.some(item => item.get(2) === String(channelId))) throw protocolError('订阅成员房间被拒绝', 403);
             return { success: true, visitor };
         };
@@ -612,12 +750,88 @@ class NimCommonlinkQChatClient {
         }
     }
 
+    async subscribeChannels(rooms) {
+        const uniqueMap = new Map();
+        for (const room of Array.isArray(rooms) ? rooms : []) {
+            const serverId = String(room?.serverId || '');
+            const channelId = String(room?.channelId || '');
+            const key = `${serverId}:${channelId}`;
+            if (!uniqueMap.has(key)) uniqueMap.set(key, { serverId, channelId });
+        }
+        const normalized = [...uniqueMap.values()];
+        if (!normalized.length) return { accepted: [], failed: [], error: null };
+
+        const sendBatch = async (batch, visitor) => {
+            const response = await this.#subscriptionRequest(
+                visitor ? 25 : 24,
+                visitor ? 9 : 15,
+                buildQChatSubscriptionsBody(batch, visitor, true),
+                '订阅成员房间实时消息失败'
+            );
+            const failedItems = parseSubscriptionFailedList(response.body, visitor);
+            const failedPairs = new Set();
+            const failedChannels = new Set();
+            for (const item of failedItems) {
+                const failedServerId = item.get(1);
+                const failedChannelId = item.get(2);
+                if (failedServerId && failedChannelId) {
+                    failedPairs.add(`${failedServerId}:${failedChannelId}`);
+                } else if (failedChannelId) {
+                    failedChannels.add(String(failedChannelId));
+                }
+            }
+            const succeeded = [];
+            const rejected = [];
+            for (const room of batch) {
+                if (failedPairs.has(`${room.serverId}:${room.channelId}`) || failedChannels.has(room.channelId)) {
+                    rejected.push(room);
+                } else {
+                    succeeded.push(room);
+                }
+            }
+            return { succeeded, rejected };
+        };
+
+        let visitorAccepted = [];
+        let needFallback = [];
+        try {
+            const res = await sendBatch(normalized, true);
+            visitorAccepted = res.succeeded.map(room => ({ ...room, visitor: true }));
+            needFallback = res.rejected;
+        } catch (error) {
+            if (![403, 404].includes(Number(error.code))) throw error;
+            needFallback = normalized;
+        }
+
+        const accepted = [...visitorAccepted];
+        const failed = [];
+        if (needFallback.length) {
+            try {
+                const res = await sendBatch(needFallback, false);
+                for (const room of res.succeeded) {
+                    accepted.push({ ...room, visitor: false });
+                }
+                for (const room of res.rejected) {
+                    failed.push({ ...room, code: 403, message: '订阅成员房间被拒绝：403' });
+                }
+            } catch (error) {
+                if (![403, 404].includes(Number(error.code))) {
+                    if (!visitorAccepted.length) throw error;
+                    return { accepted, failed, error };
+                }
+                for (const room of needFallback) {
+                    failed.push({ ...room, code: error.code, message: error.message });
+                }
+            }
+        }
+        return { accepted, failed, error: null };
+    }
+
     async subscribeVoiceServer(serverId) {
         const subscribe = async visitor => {
             const response = await this.#subscriptionRequest(visitor ? 25 : 24, visitor ? 9 : 15,
                 buildQChatServerSubscriptionBody(serverId, visitor), '订阅圈组语聊通知失败');
-            const list = readPropertyList(response.body);
-            const failed = visitor ? list.values : (list.offset < response.body.length ? readPropertyList(response.body, list.offset).values : []);
+            const failed = parseSubscriptionFailedList(response.body, visitor);
             if (failed.some(item => item.get(1) === String(serverId))) throw protocolError('订阅圈组语聊通知被拒绝', 403);
             return { visitor };
         };
@@ -625,18 +839,103 @@ class NimCommonlinkQChatClient {
         catch (error) { if (![403, 404].includes(Number(error.code))) throw error; return subscribe(true); }
     }
 
+    async subscribeVoiceServers(serverIds) {
+        const normalized = [];
+        const seen = new Set();
+        for (const id of Array.isArray(serverIds) ? serverIds : []) {
+            const serverId = String(id || '');
+            if (seen.has(serverId)) continue;
+            seen.add(serverId);
+            normalized.push(serverId);
+        }
+        if (!normalized.length) return { accepted: [], failed: [], error: null };
+
+        const sendBatch = async (batch, visitor) => {
+            const response = await this.#subscriptionRequest(
+                visitor ? 25 : 24,
+                visitor ? 9 : 15,
+                buildQChatServerSubscriptionsBody(batch, visitor, true),
+                '订阅圈组语聊通知失败'
+            );
+            const failedItems = parseSubscriptionFailedList(response.body, visitor);
+            const failedSet = new Set(failedItems.map(item => String(item.get(1) || '')).filter(Boolean));
+            const succeeded = [];
+            const rejected = [];
+            for (const serverId of batch) {
+                if (failedSet.has(serverId)) rejected.push(serverId);
+                else succeeded.push(serverId);
+            }
+            return { succeeded, rejected };
+        };
+
+        let memberAccepted = [];
+        let needFallback = [];
+        try {
+            const res = await sendBatch(normalized, false);
+            memberAccepted = res.succeeded.map(serverId => ({ serverId, visitor: false }));
+            needFallback = res.rejected;
+        } catch (error) {
+            if (![403, 404].includes(Number(error.code))) throw error;
+            needFallback = normalized;
+        }
+
+        const accepted = [...memberAccepted];
+        const failed = [];
+        if (needFallback.length) {
+            try {
+                const res = await sendBatch(needFallback, true);
+                for (const serverId of res.succeeded) {
+                    accepted.push({ serverId, visitor: true });
+                }
+                for (const serverId of res.rejected) {
+                    failed.push({ serverId, code: 403, message: '订阅圈组语聊通知被拒绝：403' });
+                }
+            } catch (error) {
+                if (![403, 404].includes(Number(error.code))) {
+                    if (!memberAccepted.length) throw error;
+                    return { accepted, failed, error };
+                }
+                for (const serverId of needFallback) {
+                    failed.push({ serverId, code: error.code, message: error.message });
+                }
+            }
+        }
+        return { accepted, failed, error: null };
+    }
+
     async unsubscribeVoiceServer(serverId, visitor) {
         await this.#subscriptionRequest(visitor ? 25 : 24, visitor ? 9 : 15,
             buildQChatServerSubscriptionBody(serverId, visitor, false), '取消圈组语聊订阅失败');
     }
 
+    async unsubscribeVoiceServers(serverIds, visitor = false) {
+        if (!Array.isArray(serverIds) || !serverIds.length) return { success: true, failed: [] };
+        const response = await this.#subscriptionRequest(
+            visitor ? 25 : 24,
+            visitor ? 9 : 15,
+            buildQChatServerSubscriptionsBody(serverIds, visitor, false),
+            '取消圈组语聊订阅失败'
+        );
+        return { success: true, failed: response.body?.length ? parseSubscriptionFailedList(response.body, visitor) : [] };
+    }
+
     async unsubscribeChannel(serverId, channelId, visitor = true) {
         const response = await this.#subscriptionRequest(visitor ? 25 : 24, visitor ? 9 : 15,
             buildQChatSubscriptionBody(serverId, channelId, visitor, false), '取消成员房间订阅失败');
-        const list = readPropertyList(response.body);
-        const failed = visitor ? list.values : (list.offset < response.body.length ? readPropertyList(response.body, list.offset).values : []);
+        const failed = parseSubscriptionFailedList(response.body, visitor);
         if (failed.some(item => item.get(2) === String(channelId))) throw protocolError('取消成员房间订阅被拒绝', 403);
         return { success: true };
+    }
+
+    async unsubscribeChannels(rooms, visitor = true) {
+        if (!Array.isArray(rooms) || !rooms.length) return { success: true, failed: [] };
+        const response = await this.#subscriptionRequest(
+            visitor ? 25 : 24,
+            visitor ? 9 : 15,
+            buildQChatSubscriptionsBody(rooms, visitor, false),
+            '取消成员房间订阅失败'
+        );
+        return { success: true, failed: response.body?.length ? parseSubscriptionFailedList(response.body, visitor) : [] };
     }
 
     async sendMessage(options = {}) {
@@ -660,6 +959,8 @@ class NimCommonlinkQChatClient {
 
     destroy() {
         this.destroyed = true;
+        this.addressAbortController?.abort();
+        this.addressAbortController = null;
         this.subscriptionQueue.close();
         this.connected = false;
         this.qchatSession?.destroy();
@@ -672,7 +973,7 @@ class NimCommonlinkQChatClient {
         return this.subscriptionQueue.request(() => this.qchatSession.request(...args));
     }
 
-    async #requestNimAddress() {
+    async #requestNimAddresses() {
         const url = new URL(this.lbsUrl);
         url.search = new URLSearchParams({
             k: this.appKey,
@@ -681,19 +982,35 @@ class NimCommonlinkQChatClient {
             tp: '1',
             dt: '0'
         }).toString();
-        const response = await this.fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
-        if (!response.ok) throw new Error(`获取云信地址失败：HTTP ${response.status}`);
-        const result = await response.json();
-        const addresses = result?.common?.link;
-        if (!Array.isArray(addresses) || !addresses.length) throw new Error('云信没有返回 NIM 连接地址');
-        return addresses[0];
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller && typeof setTimeout === 'function'
+            ? setTimeout(() => controller.abort(), 15_000)
+            : null;
+        timer?.unref?.();
+        if (controller) this.addressAbortController = controller;
+        try {
+            const signal = controller ? controller.signal : AbortSignal.timeout(15_000);
+            const response = await this.fetchImpl(url, { signal });
+            if (!response.ok) throw new Error(`获取云信地址失败：HTTP ${response.status}`);
+            const result = await response.json();
+            return parseTcpAddressStrings(result?.common?.link, '云信没有返回 NIM 连接地址');
+        } finally {
+            if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+            if (controller && this.addressAbortController === controller) this.addressAbortController = null;
+        }
     }
 
     #handleClose(source, details) {
         if (this.destroyed) return;
         const wasConnected = this.connected;
         this.connected = false;
-        if (wasConnected) this.onDisconnected?.({ ...details, source });
+        if (wasConnected) {
+            this.qchatSession?.destroy();
+            this.nimSession?.destroy();
+            this.qchatSession = null;
+            this.nimSession = null;
+            this.onDisconnected?.({ ...details, source });
+        }
     }
 
     #reportError(error) {
@@ -723,7 +1040,9 @@ module.exports = {
     buildQChatLoginProperties,
     buildQChatMessageProperties,
     buildQChatSubscriptionBody,
+    buildQChatSubscriptionsBody,
     buildQChatServerSubscriptionBody,
+    buildQChatServerSubscriptionsBody,
     decodeVoiceEvents,
     decodeNimCustomNotification,
     createNimCommonlinkQChatClient,

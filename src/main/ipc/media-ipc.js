@@ -21,6 +21,15 @@ function registerMediaIpc() {
         }
         return sender.id;
     };
+    const observedCompatOwners = new WeakSet();
+    const compatVodOwner = event => {
+        const sender = event.sender;
+        if (!observedCompatOwners.has(sender)) {
+            observedCompatOwners.add(sender);
+            sender.once('destroyed', () => mediaService.releaseCompatVodOwner(sender.id));
+        }
+        return sender.id;
+    };
     onDesktop(ipcMain, 'start-record', (event, payload) => mediaService.startRecord(event, payload));
     onDesktop(ipcMain, 'stop-record', (event, payload) => mediaService.stopRecord(event, payload));
     onDesktop(ipcMain, 'finalize-live-record-session', (event, payload) => mediaService.finalizeLiveRecordSession(event, payload));
@@ -32,7 +41,8 @@ function registerMediaIpc() {
     handleDesktop(ipcMain, 'start-live-proxy', (event, remoteUrl) => mediaService.startLiveProxy(remoteUrl, proxyOwner(event)));
     handleDesktop(ipcMain, 'stop-live-proxy', event => mediaService.stopLiveProxy(event.sender.id));
     handleDesktop(ipcMain, 'start-radio-proxy', (event, remoteUrl) => mediaService.startRadioProxy(remoteUrl, proxyOwner(event)));
-    handleDesktop(ipcMain, 'prepare-compat-vod', (event, remoteUrl) => mediaService.prepareCompatVod(remoteUrl));
+    handleDesktop(ipcMain, 'prepare-compat-vod', (event, remoteUrl) => mediaService.prepareCompatVod(remoteUrl, compatVodOwner(event)));
+    handleDesktop(ipcMain, 'release-compat-vod', (event, fileUrl) => mediaService.releaseCompatVod(compatVodOwner(event), fileUrl));
     handleDesktop(ipcMain, 'save-room-radio-recording', (event, payload) => mediaService.saveRoomRadioRecording(payload));
     handleDesktop(ipcMain, 'start-room-radio-recording', (event, payload) => mediaService.startRoomRadioRecording(payload));
     handleDesktop(ipcMain, 'append-room-radio-recording-chunk', (event, payload) => mediaService.appendRoomRadioRecordingChunk(payload));

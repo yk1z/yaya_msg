@@ -21,6 +21,10 @@
             switchView,
             fetchVODPageInternal
         } = deps;
+        const pendingDanmuDownloads = new Map();
+        const pendingVodDownloads = new Set();
+        const currentVodTasks = new Map();
+        let danmuRequestId = 0;
 
         function readStringSetting(key, fallbackValue = '') {
             if (typeof window.readStoredStringSetting === 'function') {
@@ -245,7 +249,7 @@
 
         async function handleDownloadDanmu(event, item) {
             event.stopPropagation();
-            const btn = event.target;
+            const btn = event.currentTarget;
             const originalText = btn.textContent;
 
             if (btn.disabled) return;
@@ -267,6 +271,7 @@
 
             const fileName = `【${nickname}】${timeStr}.lrc`;
             const customSavePath = readStringSetting('yaya_path_danmu', '');
+            const requestId = ++danmuRequestId;
 
             try {
                 const res = await fetchPocketAPI('/live/api/v1/live/getLiveOne', JSON.stringify({
@@ -280,20 +285,20 @@
                     }
 
                     btn.textContent = window.YayaRendererUtils.t('下载中...');
+                    pendingDanmuDownloads.set(requestId, { btn, originalText });
                     ipcRenderer.send('download-danmu', {
+                        requestId,
                         url: danmuUrl,
                         fileName,
                         savePath: customSavePath
                     });
-
-                    window.lastDanmuBtn = btn;
-                    window.lastDanmuBtnOriginalText = originalText;
                 } else {
                     showToast('该录播没有弹幕文件 (可能已过期或未生成)');
                     btn.textContent = originalText;
                     btn.disabled = false;
                 }
             } catch (e) {
+                pendingDanmuDownloads.delete(requestId);
                 console.error(e);
                 showToast('获取弹幕地址失败');
                 btn.textContent = originalText;
@@ -301,10 +306,28 @@
             }
         }
 
+        function cancelPendingVodDownload(taskId, liveId) {
+            if (currentVodTasks.get(liveId) === taskId) currentVodTasks.delete(liveId);
+            return pendingVodDownloads.delete(taskId);
+        }
+
+        function markDownloadTaskFailed(taskEl, message) {
+            if (!taskEl) return;
+            taskEl.dataset.downloadFailed = 'true';
+            const statusText = taskEl.querySelector('.download-status-text');
+            if (statusText) {
+                statusText.textContent = window.YayaRendererUtils.t(message);
+                statusText.style.color = '#e81123';
+            }
+            const button = taskEl.querySelector('.btn-cancel');
+            if (button) button.textContent = window.YayaRendererUtils.t('移除');
+        }
+
         async function handleDownloadVOD(event, item) {
             if (event) event.stopPropagation();
             const btn = event.currentTarget;
             const liveId = item.liveId;
+            const liveKey = String(liveId);
 
             if (getDownloadStatus(liveId) === 'downloading' || getDownloadStatus(liveId) === 'success') return;
 
@@ -326,20 +349,38 @@
                 fileTimestamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}.${pad(d.getMinutes())}.${pad(d.getSeconds())}`;
             }
 
-            const taskId = `task_${Date.now()}`;
+            const taskId = `task_${window.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
+            currentVodTasks.set(liveKey, taskId);
             const downloadList = document.getElementById('downloadList');
             if (downloadList && downloadList.innerText.includes('暂无下载任务')) {
                 downloadList.replaceChildren();
             }
 
             if (downloadList) {
+                for (const row of Array.from(downloadList.children)) {
+                    if (row.dataset.downloadFailed === 'true' && row.dataset.liveid === String(liveId)) row.remove();
+                }
                 downloadList.insertAdjacentHTML('afterbegin', `<div class="download-item" id="${taskId}" data-liveid="${liveId}"><div class="download-title-row"><div class="download-title-line" title="${title}" style="flex:1;">${title}</div><button class="btn-cancel" onclick="cancelDownloadTask('${taskId}')">取消</button></div><div class="download-detail-row"><span>${nickname}</span><b class="download-percent">0%</b></div><div class="download-detail-row"><span>${timeLabel}</span></div><div class="progress-container" style="margin: 5px 0;"><div class="progress-fill"></div></div><span class="download-status-text">正在请求下载地址...</span></div>`);
             }
 
-            const customSavePath = readStringSetting('yaya_path_video', '');
+            pendingVodDownloads.add(taskId);
+            const failAddressLookup = () => {
+                if (currentVodTasks.get(liveKey) !== taskId) return;
+                currentVodTasks.delete(liveKey);
+                setDownloadStatus(liveId, 'error');
+                const currentButton = document.querySelector(`.vod-btn-${liveId}`) || btn;
+                currentButton.textContent = window.YayaRendererUtils.t('视频下载');
+                currentButton.className = `btn btn-secondary vod-btn-${liveId}`;
+                currentButton.disabled = false;
+                const message = '无法获取下载地址';
+                markDownloadTaskFailed(document.getElementById(taskId), message);
+                showToast(message);
+            };
 
             try {
+                const customSavePath = readStringSetting('yaya_path_video', '');
                 const res = await fetchPocketAPI('/live/api/v1/live/getLiveOne', JSON.stringify({ liveId }));
+                if (currentVodTasks.get(liveKey) !== taskId) return;
                 if (res?.status === 200 && res.content?.playStreamPath) {
                     const safeName = `【${nickname}】${fileTimestamp}`.replace(/[\\/:*?"<>|]/g, '_');
                     ipcRenderer.send('download-vod', {
@@ -349,17 +390,12 @@
                         savePath: customSavePath
                     });
                 } else {
-                    setDownloadStatus(liveId, 'error');
-                    btn.textContent = window.YayaRendererUtils.t('视频下载');
-                    btn.className = `btn btn-secondary vod-btn-${liveId}`;
-                    btn.disabled = false;
-                    showToast('无法获取下载地址');
+                    failAddressLookup();
                 }
-            } catch (err) {
-                setDownloadStatus(liveId, 'error');
-                btn.textContent = window.YayaRendererUtils.t('视频下载');
-                btn.className = `btn btn-secondary vod-btn-${liveId}`;
-                btn.disabled = false;
+            } catch (_) {
+                failAddressLookup();
+            } finally {
+                pendingVodDownloads.delete(taskId);
             }
         }
 
@@ -367,32 +403,33 @@
             if (window.__yayaReplayDownloadEventsBound) return;
             window.__yayaReplayDownloadEventsBound = true;
 
-            ipcRenderer.on('danmu-download-reply', (event, data) => {
-                if (!window.lastDanmuBtn) return;
+            ipcRenderer.on('danmu-download-reply', (_event, data) => {
+                const task = pendingDanmuDownloads.get(data?.requestId);
+                if (!task) return;
+                pendingDanmuDownloads.delete(data.requestId);
+                const { btn, originalText } = task;
 
                 if (data.success) {
-                    window.lastDanmuBtn.textContent = window.YayaRendererUtils.t('已保存');
-                    window.lastDanmuBtn.classList.remove('btn-secondary');
-                    window.lastDanmuBtn.classList.add('btn-primary');
+                    btn.textContent = window.YayaRendererUtils.t('已保存');
+                    btn.classList.remove('btn-secondary');
+                    btn.classList.add('btn-primary');
 
                     setTimeout(() => {
-                        if (window.lastDanmuBtn) {
-                            window.lastDanmuBtn.textContent = window.YayaRendererUtils.t('弹幕下载');
-                            window.lastDanmuBtn.classList.add('btn-secondary');
-                            window.lastDanmuBtn.classList.remove('btn-primary');
-                            window.lastDanmuBtn.disabled = false;
-                        }
+                        btn.textContent = originalText;
+                        btn.classList.add('btn-secondary');
+                        btn.classList.remove('btn-primary');
+                        btn.disabled = false;
                     }, 3000);
                 } else {
                     showToast(`下载失败: ${data.msg}`);
-                    window.lastDanmuBtn.textContent = window.YayaRendererUtils.t(window.lastDanmuBtnOriginalText || '弹幕下载');
-                    window.lastDanmuBtn.disabled = false;
+                    btn.textContent = originalText;
+                    btn.disabled = false;
                 }
             });
 
             ipcRenderer.on('download-progress', (event, data) => {
                 const taskEl = document.getElementById(data.taskId);
-                if (!taskEl) return;
+                if (!taskEl || taskEl.dataset.downloadCanceled === 'true') return;
 
                 const rawPercent = Number(data.percent);
                 const percent = Number.isFinite(rawPercent)
@@ -425,9 +462,10 @@
 
             ipcRenderer.on('download-status', (event, data) => {
                 const taskEl = document.getElementById(data.taskId);
-                if (!taskEl) return;
+                if (!taskEl || taskEl.dataset.downloadCanceled === 'true') return;
 
                 const liveId = taskEl.getAttribute('data-liveid');
+                if (liveId && currentVodTasks.get(liveId) !== data.taskId) return;
                 const statusText = taskEl.querySelector('.download-status-text');
                 const isTerminal = data.status === 'success'
                     || data.status === 'error'
@@ -440,6 +478,7 @@
                     }
                     return;
                 }
+                if (liveId) currentVodTasks.delete(liveId);
 
                 if (liveId && data.status === 'success') {
                     setDownloadStatus(liveId, 'success');
@@ -450,6 +489,9 @@
                 const listBtn = liveId ? document.querySelector(`.vod-btn-${liveId}`) : null;
 
                 if (data.status === 'success') {
+                    taskEl.dataset.downloadFinished = 'true';
+                    const cancelButton = taskEl.querySelector('.btn-cancel');
+                    if (cancelButton) cancelButton.disabled = true;
                     if (statusText) {
                         statusText.textContent = window.YayaRendererUtils.t(data.msg || '完成');
                         statusText.style.color = '#28a745';
@@ -491,10 +533,7 @@
                     if (data.status === 'canceled') {
                         taskEl.remove();
                     } else {
-                        if (statusText) {
-                            statusText.textContent = window.YayaRendererUtils.t(data.msg || '下载失败');
-                            statusText.style.color = '#e81123';
-                        }
+                        markDownloadTaskFailed(taskEl, data.msg || '下载失败');
                     }
 
                     if (liveId) deleteDownloadStatus(liveId);
@@ -509,6 +548,7 @@
             fetchDanmuNative,
             handleDownloadDanmu,
             handleDownloadVOD,
+            cancelPendingVodDownload,
             matchReplayByTime,
             openInBrowser,
             playArchiveFromMessage

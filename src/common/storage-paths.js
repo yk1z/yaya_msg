@@ -4,6 +4,7 @@ const path = require('path');
 const { reportIgnoredError } = require('./error-utils');
 
 const INTERNAL_FILES = ['data_cache.json', 'scan_manifest.json'];
+let cachedStoragePaths;
 
 function expandHomePath(value, homeDir) {
     if (!value || typeof value !== 'string') {
@@ -84,11 +85,13 @@ function migrateLegacyInternalFiles(legacyDir, internalDataDir) {
 }
 
 function getStoragePaths() {
+    if (cachedStoragePaths) return cachedStoragePaths;
+
     const documentsDir = resolveDocumentsDir();
     const exportRootDir = path.join(documentsDir, '牙牙消息');
     const internalDataDir = resolveInternalDataDir();
 
-    return {
+    cachedStoragePaths = Object.freeze({
         documentsDir,
         exportRootDir,
         internalDataDir,
@@ -98,7 +101,8 @@ function getStoragePaths() {
         messageIndexFile: path.join(internalDataDir, 'messages-index.sqlite'),
         settingsFile: path.join(internalDataDir, 'settings.json'),
         runtimeCacheFile: path.join(internalDataDir, 'runtime-cache.json')
-    };
+    });
+    return cachedStoragePaths;
 }
 
 function ensureStoragePaths() {

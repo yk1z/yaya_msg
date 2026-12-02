@@ -5,6 +5,9 @@
         const { escapeHtml } = window.YayaRendererUtils;
         const {
             getActiveFollowedChannel,
+            updateSmallRoomPreview,
+            onSmallRoomNotification,
+            onSubscribedSmallRoomMessage,
             getAdaptivePollDelay,
             getAppToken,
             getCurrentUserId,
@@ -665,6 +668,9 @@
                 const room = getFollowedNotificationRooms().find(item => item.serverId === String(message.serverId)
                     && item.channelId === String(message.channelId));
                 if (!room) return;
+                if (room.roomType === 'small' && room.channelId === String(getActiveFollowedChannel?.() || '')) {
+                    onSubscribedSmallRoomMessage?.(message);
+                }
                 if (!room.ownerId) return;
                 const normalized = window.YayaRendererFeatures.memberRoomRealtime?.normalize(message);
                 if (!normalized?.handled) { notificationCatchupPending = true; requestNotificationCatchup?.(); return; }
@@ -686,9 +692,20 @@
                 };
                 writeJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, cursors);
                 if (!isCurrentNotificationRealtime(state)) return;
+                const senderName = getFollowedMessageSenderName(record, room.memberName);
+                const text = getFollowedMessagePreview(record);
+                const body = `${senderName}：${text}`;
+                if (room.roomType === 'small') {
+                    onSmallRoomNotification?.({
+                        channelId: room.channelId, serverId: room.serverId,
+                        senderName, senderUserId: room.ownerId,
+                        msgIdClient: record.msgIdClient, msgIdServer: record.msgIdServer, msgId: record.msgId,
+                        msgTime: record.msgTime, msgType: 'TEXT', bodys: { text }
+                    });
+                }
                 await ipcRenderer.invoke('show-system-notification', {
                     title: `${room.memberName} · ${getCachedFollowedNotificationRoomName(room)}`,
-                    body: `${getFollowedMessageSenderName(record, room.memberName)}：${getFollowedMessagePreview(record)}`,
+                    body,
                     iconUrl: getFollowedMessageSenderAvatar(record) || room.avatarUrl,
                     memberName: room.memberName, channelId: room.channelId, mainChannelId: room.mainChannelId,
                     serverId: room.serverId, roomType: room.roomType,
@@ -1505,6 +1522,15 @@
                     const id = String(message.channelId);
                     if (!messagesByChannel.has(id)) messagesByChannel.set(id, message);
                 });
+
+                const preview = messagesByChannel.get(String(getActiveFollowedChannel?.() || ''));
+                if (preview?.msgContent) {
+                    const sender = String(preview.starName || preview.senderName || '').trim();
+                    const text = parseFollowedPreviewText(preview.msgContent);
+                    updateSmallRoomPreview?.({ channelId: preview.channelId, serverId: preview.serverId,
+                        senderId: String(preview.senderUserId || getFollowedMessageExtUser(preview)?.userId || ''),
+                        time: getFollowedMessageTime(preview), text: sender ? `${sender}：${text}` : text });
+                }
 
                 currentFollowedData = followedMembers.map(m => {
                     const msg = messagesByChannel.get(String(m.channelId)) || {};

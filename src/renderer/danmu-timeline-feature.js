@@ -300,9 +300,14 @@
             for (const folderName of folderCandidates) {
                 if (signal.aborted) break;
                 const srtUrl = `${COS_BASE_URL}/${encodeURIComponent(folderName)}/${encodeURIComponent(fileName)}`;
+                const controller = new AbortController();
+                const onAbort = () => controller.abort(signal.reason);
+                if (signal.aborted) controller.abort(signal.reason);
+                else signal.addEventListener('abort', onAbort, { once: true });
+                const timer = setTimeout(() => controller.abort(), 12000);
                 try {
                     const res = await fetch(`${srtUrl}?t=${Date.now()}`, {
-                        signal: AbortSignal.any([signal, AbortSignal.timeout(12000)])
+                        signal: controller.signal
                     });
                     if (res.ok) {
                         const entries = parseSRT(await res.text()).filter(entry => entry.text && entry.endTime > entry.time);
@@ -311,6 +316,9 @@
                     if (res.status !== 404 && res.status !== 410) failed = true;
                 } catch {
                     failed = true;
+                } finally {
+                    clearTimeout(timer);
+                    signal.removeEventListener('abort', onAbort);
                 }
             }
             return { status: failed ? 'error' : 'missing' };

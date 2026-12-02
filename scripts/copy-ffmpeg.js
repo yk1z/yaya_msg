@@ -12,8 +12,52 @@ function copyLinuxIcon(projectDir, appOutDir) {
     console.log(`[afterPack] Copied Linux icon: ${targetPath}`);
 }
 
+const ARCH_NAMES = {
+    0: 'ia32',
+    1: 'x64',
+    2: 'armv7l',
+    3: 'arm64',
+    4: 'universal'
+};
+
+function resolveTargetArch(rawArch) {
+    if (typeof rawArch === 'string' && rawArch.trim()) return rawArch.trim().toLowerCase();
+    if (Object.hasOwn(ARCH_NAMES, rawArch)) return ARCH_NAMES[rawArch];
+    return process.arch;
+}
+
+function pruneZegoExpressBinaries(resourcesDir, platform, arch = process.arch) {
+    const zegoDir = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', 'zego-express-engine-electron');
+    if (!fs.existsSync(zegoDir)) return { removed: [] };
+
+    const removed = [];
+    const removeDir = (relativePath) => {
+        const target = path.join(zegoDir, relativePath);
+        if (!fs.existsSync(target)) return;
+        fs.rmSync(target, { recursive: true, force: true });
+        removed.push(relativePath);
+    };
+
+    if (platform === 'win32') {
+        removeDir('mac');
+        if (arch === 'x64') removeDir(path.join('win', 'x86'));
+        else if (arch === 'ia32') removeDir(path.join('win', 'x64'));
+    } else if (platform === 'darwin') {
+        removeDir('win');
+    } else if (platform === 'linux') {
+        removeDir('mac');
+        removeDir('win');
+    }
+
+    if (removed.length) {
+        console.log(`[afterPack] Pruned unused Zego binaries (${platform}/${arch}): ${removed.join(', ')}`);
+    }
+    return { removed };
+}
+
 exports.default = async function copyFfmpeg(context) {
     const platform = context.electronPlatformName || process.platform;
+    const arch = resolveTargetArch(context.arch);
     const ffmpegName = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
     const projectDir = context.appDir || context.packager?.projectDir || process.cwd();
     const sourcePath = path.join(projectDir, 'node_modules', 'ffmpeg-static', ffmpegName);
@@ -60,4 +104,9 @@ exports.default = async function copyFfmpeg(context) {
     if (platform === 'linux') {
         copyLinuxIcon(projectDir, context.appOutDir);
     }
+
+    pruneZegoExpressBinaries(resourcesDir, platform, arch);
 };
+
+exports.pruneZegoExpressBinaries = pruneZegoExpressBinaries;
+exports.resolveTargetArch = resolveTargetArch;

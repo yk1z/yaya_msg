@@ -1,6 +1,6 @@
 (function (root) {
     'use strict';
-    function createDataSync(env) {
+    function createDataSync(env, { automatic = true } = {}) {
         const sources = new Map();
         const intervalMs = 180000;
         const manifestUrl = 'https://data.gnz.hk/data-version.json';
@@ -49,17 +49,27 @@
             source.controller = controller;
             const timer = env.setTimeout(() => controller.abort(), 15000);
             let expectedVersion;
-            source.promise = readManifest().catch(() => null).then(version => {
+            let receivedVersion;
+            const versionPromise = Object.hasOwn(options, 'manifest')
+                ? Promise.resolve(options.manifest)
+                : readManifest(options.force === true).catch(() => null);
+            source.promise = versionPromise.then(version => {
                 expectedVersion = version?.files[new URL(source.url).pathname.slice(1)];
                 return env.fetch(source.url, { cache: 'no-cache', signal: controller.signal });
             })
-                .then(response => {
+                .then(async response => {
                     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                    return response.json();
+                    const subtle = globalThis.crypto?.subtle;
+                    if (!expectedVersion || !subtle) return response.json();
+                    const bytes = await response.arrayBuffer();
+                    const digest = await subtle.digest('SHA-256', bytes);
+                    receivedVersion = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+                    return JSON.parse(new TextDecoder().decode(bytes));
                 }).then(value => {
                     if (disposed || controller.signal.aborted) throw new Error('Data sync stopped');
                     if (value === null || typeof value !== 'object' || (source.validate && !source.validate(value))) throw new Error('Invalid data');
-                    source.version = expectedVersion;
+                    if (receivedVersion && receivedVersion !== expectedVersion && source.hasValue) return source.value;
+                    source.version = receivedVersion === expectedVersion ? expectedVersion : undefined;
                     const signature = JSON.stringify(value);
                     if (!source.hasValue || source.signature !== signature) {
                         source.value = value;
@@ -88,25 +98,30 @@
             if (!watched.length) return [];
             const minimumAge = options.wake || options.scheduled ? 30000 : intervalMs;
             if (!options.force && now() - lastManifestAttempt < minimumAge) return [];
-            let version;
-            try { version = await readManifest(true); } catch (_) { return []; }
+            const version = await readManifest(true).catch(() => null);
+            if (!version && !options.fallbackToData) return [];
             if (disposed) return [];
             return Promise.allSettled(watched.filter(source => {
-                const hash = version.files[new URL(source.url).pathname.slice(1)];
-                return hash && (!source.hasValue || hash !== source.version);
-            }).map(source => read(source.url, { force: true })));
+                const hash = version?.files[new URL(source.url).pathname.slice(1)];
+                return hash ? !source.hasValue || hash !== source.version : options.fallbackToData === true;
+            }).map(source => read(source.url, { force: true, manifest: version })));
         }
         const wake = () => { void check({ wake: true }); };
-        const interval = env.setInterval(() => { void check({ scheduled: true }); }, intervalMs);
-        for (const name of ['focus', 'online', 'pageshow', 'yaya:view-changed']) env.addEventListener(name, wake);
-        env.document?.addEventListener('visibilitychange', wake);
+        const wakeEvents = ['focus', 'online', 'pageshow', 'yaya:view-changed'];
+        const interval = automatic ? env.setInterval(() => { void check({ scheduled: true }); }, intervalMs) : null;
+        if (automatic) {
+            for (const name of wakeEvents) env.addEventListener(name, wake);
+            env.document?.addEventListener('visibilitychange', wake);
+        }
         function destroy() {
             disposed = true;
             manifestController?.abort();
-            env.clearInterval(interval);
             for (const source of sources.values()) source.controller?.abort();
-            for (const name of ['focus', 'online', 'pageshow', 'yaya:view-changed']) env.removeEventListener(name, wake);
-            env.document?.removeEventListener('visibilitychange', wake);
+            if (automatic) {
+                env.clearInterval(interval);
+                for (const name of wakeEvents) env.removeEventListener(name, wake);
+                env.document?.removeEventListener('visibilitychange', wake);
+            }
         }
         return { read, subscribe, check, destroy, peek: url => sourceFor(url).value };
     }

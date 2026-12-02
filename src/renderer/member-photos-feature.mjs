@@ -349,9 +349,9 @@ export function createMemberPhotosFeature(deps) {
                    style="width: 100%; height: 100%; object-fit: cover; background: #000; transition: transform 0.4s cubic-bezier(0.25, 0.46, 0.45, 0.94);"></video>
 
             <div class="album-video-overlay" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.15); cursor: pointer; transition: opacity 0.3s;">
-                <div style="position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,0.5); color: white; font-size: 11px; padding: 2px 6px; border-radius: 4px; backdrop-filter: blur(4px);">🎬 视频</div>
+                <div style="position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,0.62); color: white; font-size: 11px; padding: 2px 6px; border-radius: 4px;">🎬 视频</div>
 
-                <div class="album-play-btn" style="width: 48px; height: 48px; border-radius: 50%; background: rgba(255,255,255,0.25); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; border: 1px solid rgba(255,255,255,0.6); box-shadow: 0 4px 12px rgba(0,0,0,0.15); transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);">
+                <div class="album-play-btn" style="width: 48px; height: 48px; border-radius: 50%; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; border: 1px solid rgba(255,255,255,0.6); box-shadow: 0 4px 12px rgba(0,0,0,0.15); transition: transform 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;">
                     <svg viewBox="0 0 24 24" width="24" height="24" fill="white" style="margin-left: 4px;"><path d="M8 5v14l11-7z"/></svg>
                 </div>
             </div>
@@ -373,7 +373,7 @@ export function createMemberPhotosFeature(deps) {
         };
         overlay.onmouseleave = () => {
             playBtn.style.transform = 'scale(1)';
-            playBtn.style.background = 'rgba(255,255,255,0.25)';
+            playBtn.style.background = 'rgba(0,0,0,0.45)';
             playBtn.style.borderColor = 'rgba(255,255,255,0.6)';
             videoEl.style.transform = 'scale(1)';
         };

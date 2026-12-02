@@ -356,13 +356,16 @@
         appNavigation.install(switchView);
 
         function cancelDownloadTask(taskId) {
-            ipcRenderer.send('cancel-download', {
-                taskId
-            });
             const taskEl = document.getElementById(taskId);
+            if (taskEl?.dataset.downloadCanceled === 'true' || taskEl?.dataset.downloadFinished === 'true') return;
+            const failed = taskEl?.dataset.downloadFailed === 'true';
+            const liveId = taskEl?.getAttribute('data-liveid');
+            if (taskEl && !failed) taskEl.dataset.downloadCanceled = 'true';
+            if (!failed && !window.cancelPendingVodDownload?.(taskId, liveId)) {
+                ipcRenderer.send('cancel-download', { taskId });
+            }
             if (taskEl) {
-                const liveId = taskEl.getAttribute('data-liveid');
-                if (liveId) {
+                if (liveId && !failed) {
                     delete downloadStatusMap[liveId];
                     const mainBtn = document.querySelector(`.vod-btn-${liveId}`);
                     if (mainBtn) {

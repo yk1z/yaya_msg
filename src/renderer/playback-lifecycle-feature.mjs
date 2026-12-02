@@ -14,15 +14,19 @@ export function createPlaybackLifecycle({
     getView, getAudio, setAudio, getVideo, setVideo, stopAudioProgram, closeVideoPlayer,
     destroyBilibiliLivePlayer, stopBilibiliLiveStatusPolling, stopPrivateMessagePolling, stopFollowedRoomsPolling
 }) {
+    const keepMusicAcrossViews = Boolean(window.desktop?.platform && window.desktop.platform !== 'web');
     window.ipcRenderer?.on?.('system-media-key', (_event, action) => {
-        const handler = window[mediaKeyHandlers[getView()]?.[action]];
+        const view = getView();
+        const music = keepMusicAcrossViews ? document.getElementById('official-site-music-audio') : null;
+        const useBackgroundMusic = music?.currentSrc && !music.ended && (!music.paused || !mediaKeyHandlers[view]);
+        const handler = window[mediaKeyHandlers[useBackgroundMusic ? 'official-site-music' : view]?.[action]];
         if (typeof handler === 'function') handler.call(window);
     });
 
     function stopPlaybackOnViewChange(nextViewName) {
         const officialSiteMusicAudio = document.getElementById('official-site-music-audio');
         const audioProgramAudio = document.getElementById('native-audio-player');
-        const shouldSuspendOfficialSiteMusic = nextViewName !== 'official-site-music'
+        const shouldSuspendOfficialSiteMusic = !keepMusicAcrossViews && nextViewName !== 'official-site-music'
             && officialSiteMusicAudio
             && typeof window.suspendOfficialSiteMusicForViewSwitch === 'function';
         const shouldSuspendAudioProgram = nextViewName !== 'audio-programs'
@@ -36,7 +40,7 @@ export function createPlaybackLifecycle({
         }
 
         document.querySelectorAll('audio, video').forEach(mediaEl => {
-            if (shouldSuspendOfficialSiteMusic && mediaEl === officialSiteMusicAudio) return;
+            if ((keepMusicAcrossViews || shouldSuspendOfficialSiteMusic) && mediaEl === officialSiteMusicAudio) return;
             if (shouldSuspendAudioProgram && mediaEl === audioProgramAudio) return;
 
             try {
@@ -90,10 +94,8 @@ export function createPlaybackLifecycle({
             if (musicAudio) musicAudio.pause();
         }
 
-        if (nextViewName !== 'official-site-music') {
-            if (!shouldSuspendOfficialSiteMusic && officialSiteMusicAudio) {
-                officialSiteMusicAudio.pause();
-            }
+        if (!keepMusicAcrossViews && nextViewName !== 'official-site-music' && !shouldSuspendOfficialSiteMusic) {
+            officialSiteMusicAudio?.pause();
         }
     }
 

@@ -2,13 +2,27 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { unzipSync } = require('fflate');
 const { getStoragePaths } = require('../../common/storage-paths');
 
 const MAX_DOWNLOAD = 32 * 1024 * 1024;
 const MAX_EXPANDED = 128 * 1024 * 1024;
+const MAX_DECODED_CACHE_ENTRIES = 12;
+const MAX_DECODED_CACHE_BYTES = 32 * 1024 * 1024;
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif)$/i;
+
+function estimateDecodedAssetBytes(asset) {
+    if (!asset) return 0;
+    if (asset.type === 'pag') return asset.bytes?.byteLength || 0;
+    if (asset.type === 'frames') {
+        return (asset.frames || []).reduce((sum, item) => sum + String(item || '').length, 0);
+    }
+    if (asset.type === 'lottie') {
+        try { return Buffer.byteLength(JSON.stringify(asset.animationData || {})); } catch { return 0; }
+    }
+    return 0;
+}
 
 function normalizeGiftAssetUrl(value) {
     const url = new URL(String(value || ''), 'https://source.48.cn/');
@@ -71,6 +85,40 @@ function createLiveGiftAssetsService(options = {}) {
     const fetchAsset = options.fetch || globalThis.fetch;
     const cacheDir = options.cacheDir || path.join(getStoragePaths().internalDataDir, 'live-gift-effects');
     const pending = new Map();
+    const decodedCache = new Map();
+    let decodedCacheBytes = 0;
+    let trimRequested = false;
+    let trimScheduled = false;
+
+    function getCachedDecodedAsset(key) {
+        const entry = decodedCache.get(key);
+        if (!entry) return null;
+        decodedCache.delete(key);
+        decodedCache.set(key, entry);
+        return { success: true, ...entry.asset };
+    }
+
+    function removeCachedDecodedAsset(key) {
+        const previous = decodedCache.get(key);
+        if (previous) {
+            decodedCache.delete(key);
+            decodedCacheBytes -= previous.size;
+        }
+    }
+
+    function setCachedDecodedAsset(key, asset) {
+        const size = estimateDecodedAssetBytes(asset);
+        if (!size || size > MAX_DECODED_CACHE_BYTES) return;
+        removeCachedDecodedAsset(key);
+        decodedCache.set(key, { asset, size });
+        decodedCacheBytes += size;
+        while (decodedCache.size > MAX_DECODED_CACHE_ENTRIES || decodedCacheBytes > MAX_DECODED_CACHE_BYTES) {
+            const oldestKey = decodedCache.keys().next().value;
+            const oldest = decodedCache.get(oldestKey);
+            decodedCache.delete(oldestKey);
+            decodedCacheBytes -= oldest ? oldest.size : 0;
+        }
+    }
 
     async function download(url) {
         for (let redirects = 0; redirects < 4; redirects++) {
@@ -94,38 +142,106 @@ function createLiveGiftAssetsService(options = {}) {
     }
 
     async function trimCache() {
+        trimRequested = false;
         const entries = await fs.readdir(cacheDir, { withFileTypes: true });
-        const files = await Promise.all(entries.filter(x => x.isFile() && /^[a-f0-9]{64}\.bin$/.test(x.name)).map(async x => {
-            const file = path.join(cacheDir, x.name), stat = await fs.stat(file);
-            return { file, size: stat.size, time: stat.mtimeMs };
-        }));
+        const files = (await Promise.all(entries.filter(x => x.isFile() && /^[a-f0-9]{64}\.bin$/.test(x.name)).map(async x => {
+            const file = path.join(cacheDir, x.name);
+            try {
+                const stat = await fs.stat(file);
+                return { file, size: stat.size, time: stat.mtimeMs };
+            } catch (error) {
+                if (error?.code !== 'ENOENT') throw error;
+                return null;
+            }
+        }))).filter(Boolean);
         let total = files.reduce((n, x) => n + x.size, 0);
         for (const file of files.sort((a, b) => a.time - b.time)) {
             if (total <= 160 * 1024 * 1024) break;
-            await fs.unlink(file.file);
+            try {
+                await fs.unlink(file.file);
+            } catch (error) {
+                if (error?.code !== 'ENOENT') throw error;
+            }
             total -= file.size;
         }
+    }
+
+    function scheduleCacheTrim() {
+        trimRequested = true;
+        if (trimScheduled) return;
+        trimScheduled = true;
+        const timer = setTimeout(async () => {
+            try {
+                await trimCache();
+            } catch (error) {
+                if (error?.code !== 'ENOENT') console.warn('[直播礼物] 清理动画缓存失败:', error.message);
+            } finally {
+                trimScheduled = false;
+                if (trimRequested) scheduleCacheTrim();
+            }
+        }, 250);
+        timer.unref?.();
     }
 
     async function load(payload = {}) {
         const url = normalizeGiftAssetUrl(payload.url);
         const md5 = /^[a-f0-9]{32}$/i.test(payload.md5 || '') ? payload.md5.toLowerCase() : '';
         const key = createHash('sha256').update(`${url}:${md5}`).digest('hex');
-        if (pending.has(key)) return pending.get(key);
+        const repairToken = /^[a-f0-9]{64}$/.test(payload.cacheRepairToken || '') ? payload.cacheRepairToken : '';
+        const current = pending.get(key);
+        if (current) {
+            if (!repairToken || repairToken === current.repairToken) return current.promise;
+            const result = await current.promise.catch(() => null);
+            if (result && result.cacheRepairToken !== repairToken) return result;
+            return load(payload);
+        }
+        const memoryHit = getCachedDecodedAsset(key);
+        if (memoryHit) {
+            if (!repairToken || memoryHit.cacheRepairToken !== repairToken) return memoryHit;
+            removeCachedDecodedAsset(key);
+        }
         const task = (async () => {
             await fs.mkdir(cacheDir, { recursive: true });
             const file = path.join(cacheDir, `${key}.bin`);
-            let bytes = await fs.readFile(file).catch(() => null);
-            const valid = data => data?.length <= MAX_DOWNLOAD && (!md5 || createHash('md5').update(data).digest('hex') === md5);
-            if (!bytes || !valid(bytes)) bytes = await download(url);
-            if (!valid(bytes)) throw new Error('礼物动画校验失败');
-            const asset = decodeGiftPackage(bytes, new URL(url).pathname);
-            await fs.writeFile(file, bytes);
-            await trimCache().catch(error => console.warn('[直播礼物] 清理动画缓存失败:', error.message));
+            const pathname = new URL(url).pathname;
+            const cachedBytes = await fs.readFile(file).catch(() => null);
+            const valid = data => data?.length > 0 && data.length <= MAX_DOWNLOAD
+                && (!md5 || createHash('md5').update(data).digest('hex') === md5);
+            let asset;
+            if (valid(cachedBytes)) {
+                const cachedHash = repairToken ? createHash('sha256').update(cachedBytes).digest('hex') : '';
+                if (!repairToken || cachedHash !== repairToken) {
+                    try {
+                        asset = decodeGiftPackage(cachedBytes, pathname);
+                        if (asset.type === 'pag') {
+                            asset.cacheRepairToken = cachedHash || createHash('sha256').update(cachedBytes).digest('hex');
+                        }
+                    } catch {
+                    }
+                }
+            }
+            if (!asset) {
+                if (cachedBytes) await fs.rm(file, { force: true }).catch(() => {});
+                const bytes = await download(url);
+                if (!valid(bytes)) throw new Error('礼物动画校验失败');
+                asset = decodeGiftPackage(bytes, pathname);
+                const temporary = `${file}.${randomUUID()}.part`;
+                let wroteTemporary = false;
+                try {
+                    await fs.writeFile(temporary, bytes, { flag: 'wx' });
+                    wroteTemporary = true;
+                    await fs.rename(temporary, file);
+                } catch (error) {
+                    if (wroteTemporary || error.code !== 'EEXIST') await fs.rm(temporary, { force: true }).catch(() => {});
+                    throw error;
+                }
+                scheduleCacheTrim();
+            }
+            setCachedDecodedAsset(key, asset);
             return { success: true, ...asset };
-        })();
-        pending.set(key, task);
-        try { return await task; } finally { pending.delete(key); }
+        })().finally(() => pending.delete(key));
+        pending.set(key, { repairToken, promise: task });
+        return task;
     }
 
     return { load };
@@ -133,7 +249,10 @@ function createLiveGiftAssetsService(options = {}) {
 
 const liveGiftAssetsService = createLiveGiftAssetsService();
 function readGiftPlayerWasm() {
-    return fs.readFile(require.resolve('libpag/lib/libpag.wasm')).then(bytes => new Uint8Array(bytes));
+    const vendorWasm = path.join(__dirname, '..', '..', 'renderer', 'vendor', 'libpag.wasm');
+    return fs.readFile(vendorWasm)
+        .catch(() => fs.readFile(require.resolve('libpag/lib/libpag.wasm')))
+        .then(bytes => new Uint8Array(bytes));
 }
 
 module.exports = { normalizeGiftAssetUrl, decodeGiftPackage, createLiveGiftAssetsService, liveGiftAssetsService, readGiftPlayerWasm };

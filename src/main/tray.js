@@ -9,6 +9,7 @@ let trayMenuWindow = null;
 let trayMenuShowTimer = null;
 let trayMenuReleaseTimer = null;
 let trayMenuReady = false;
+let pendingTrayMenuReveal = null;
 const TRAY_MENU_WIDTH = 136;
 const TRAY_MENU_HEIGHT = 82;
 
@@ -40,7 +41,16 @@ function getTrayMenuTheme() {
     }
 }
 
+function clearPendingTrayMenuReveal() {
+    if (!pendingTrayMenuReveal) return;
+    if (trayMenuWindow && !trayMenuWindow.isDestroyed()) {
+        trayMenuWindow.webContents?.removeListener('did-finish-load', pendingTrayMenuReveal);
+    }
+    pendingTrayMenuReveal = null;
+}
+
 function concealTrayMenu() {
+    clearPendingTrayMenuReveal();
     if (trayMenuShowTimer) {
         clearTimeout(trayMenuShowTimer);
         trayMenuShowTimer = null;
@@ -161,8 +171,14 @@ function showTrayMenu(bounds) {
     };
 
     if (!trayMenuReady || menuWindow.webContents.isLoading()) {
-        menuWindow.webContents.once('did-finish-load', reveal);
+        clearPendingTrayMenuReveal();
+        pendingTrayMenuReveal = () => {
+            pendingTrayMenuReveal = null;
+            reveal();
+        };
+        menuWindow.webContents.once('did-finish-load', pendingTrayMenuReveal);
     } else {
+        clearPendingTrayMenuReveal();
         reveal();
     }
 }
@@ -195,6 +211,7 @@ function createTray() {
 }
 
 function destroyTray() {
+    clearPendingTrayMenuReveal();
     if (trayMenuReleaseTimer) clearTimeout(trayMenuReleaseTimer);
     trayMenuReleaseTimer = null;
     if (trayMenuShowTimer) {

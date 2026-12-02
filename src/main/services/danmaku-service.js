@@ -70,7 +70,7 @@ async function connectLiveDanmaku(sender, payload = {}) {
         const [credentials, liveResult, accountResult] = await Promise.all([
             pocketService.invoke('get-nim-login-info', { token: pocketToken, pa }),
             pocketService.invoke('fetch-live-one', { token: pocketToken, pa, liveId }),
-            pocketService.invoke('login-check-token', { token: pocketToken, pa })
+            pocketService.invoke('login-check-token', { token: pocketToken, pa, allowCache: true })
         ]);
         assertCurrentRequest();
         if (!credentials?.success) throw new Error(credentials?.msg || '获取直播聊天室凭证失败');
@@ -115,6 +115,7 @@ async function connectLiveDanmaku(sender, payload = {}) {
                 });
             },
             onDisconnected() {
+                pocketService.invalidateNimLoginInfoCache?.({ token: pocketToken });
                 sendToRenderer(sender, 'live-danmaku-status', connectionId, {
                     liveId,
                     roomId: verifiedRoomId,
@@ -122,6 +123,9 @@ async function connectLiveDanmaku(sender, payload = {}) {
                 });
             },
             onError(error) {
+                if (!client.connected) {
+                    pocketService.invalidateNimLoginInfoCache?.({ token: pocketToken });
+                }
                 sendToRenderer(sender, 'live-danmaku-status', connectionId, {
                     liveId,
                     roomId: verifiedRoomId,
@@ -149,8 +153,10 @@ async function connectLiveDanmaku(sender, payload = {}) {
             onlineRefreshTimer: null
         });
 
+        let refreshingOnline = false;
         async function refreshOnlineMemberNum() {
-            if (!isCurrentConnection(sender.id, connectionId) || !client.connected) return;
+            if (refreshingOnline || !isCurrentConnection(sender.id, connectionId) || !client.connected) return;
+            refreshingOnline = true;
             try {
                 const info = await client.getChatroomInfo();
                 sendToRenderer(sender, 'live-danmaku-online', connectionId, {
@@ -160,6 +166,8 @@ async function connectLiveDanmaku(sender, payload = {}) {
                 });
             } catch (error) {
                 console.warn('[直播弹幕] 读取聊天室在线人数失败:', error?.message || error);
+            } finally {
+                refreshingOnline = false;
             }
         }
         try {
@@ -172,6 +180,7 @@ async function connectLiveDanmaku(sender, payload = {}) {
             }
             return { success: true, connectionId, liveId, roomId: verifiedRoomId };
         } catch (error) {
+            pocketService.invalidateNimLoginInfoCache?.({ token: pocketToken });
             if (connections.get(sender.id)?.client === client) connections.delete(sender.id);
             client.destroy();
             throw error;

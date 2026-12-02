@@ -158,7 +158,7 @@
         }
 
         function queueChatMessageDiagnostic(msg, normalized, liveId) {
-            if (!msg || msg.type !== 'custom') return;
+            if (!msg || msg.type !== 'custom' || typeof ipcRenderer?.send !== 'function') return;
             const extension = parseMessageExtension(msg);
             const messageType = String(extension.messageType || extension.msgType || extension.type || '').trim();
             const rawAttachment = [msg.msg_attach_, msg.msgAttach, msg.attachment, msg.custom]
@@ -179,14 +179,9 @@
             if (chatDiagnosticSaveTimer) return;
             chatDiagnosticSaveTimer = setTimeout(() => {
                 chatDiagnosticSaveTimer = null;
-                const cacheApi = window.desktop?.appCache;
-                if (!cacheApi || typeof cacheApi.setCacheValueSync !== 'function') return;
-                const previous = typeof cacheApi.getCacheValueSync === 'function'
-                    ? cacheApi.getCacheValueSync('LIVE_CHAT_EVENT_DIAGNOSTIC_V1', [])
-                    : [];
-                const merged = (Array.isArray(previous) ? previous : []).concat(pendingChatDiagnostics).slice(-50);
+                const batch = pendingChatDiagnostics;
                 pendingChatDiagnostics = [];
-                cacheApi.setCacheValueSync('LIVE_CHAT_EVENT_DIAGNOSTIC_V1', merged);
+                ipcRenderer.send('append-live-chat-diagnostics', batch);
             }, 250);
         }
 

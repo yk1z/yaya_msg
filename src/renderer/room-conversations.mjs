@@ -13,7 +13,8 @@ export function installRoomConversations({
         loadMemberData, showToast, replaceTencentEmoji
     };
     const chat = factories.createFollowedChatFeature({
-        ...common, switchView, fetchPocketAPI, getOptimizedThumbUrl, createCustomAudioPlayer, createCustomVideoPlayer,
+        ...common, switchView, fetchPocketAPI, getAccountSessionGeneration, getOptimizedThumbUrl,
+        createCustomAudioPlayer, createCustomVideoPlayer,
         playArchiveFromMessage, playLiveStream, setMediaReturnView, showConfirm
     });
     const archiveFlipUsers = factories.createArchiveFlipUserFeature({
@@ -23,6 +24,9 @@ export function installRoomConversations({
         openProfile: chat.openFollowedUserProfile
     });
     const followed = factories.createFollowedRoomsFeature({
+        updateSmallRoomPreview: chat.updateSmallRoomPreview,
+        onSmallRoomNotification: chat.onSmallRoomNotification,
+        onSubscribedSmallRoomMessage: chat.onSubscribedSmallRoomMessage,
         ...common, getActiveFollowedChannel: chat.getActiveFollowedChannel, getAccountSessionGeneration,
         getMemberDataLoaded: () => Boolean(window.isMemberDataLoaded), getPinyinInitials, getTeamStyle, memberSortLogic
     });
@@ -53,6 +57,9 @@ export function installRoomConversations({
     const actions = { ...chat, ...followed, ...avatar, ...privateMessages };
     const {
         getActiveFollowedChannel,
+        updateSmallRoomPreview,
+        onSmallRoomNotification,
+        onSubscribedSmallRoomMessage,
         startFollowedRoomNotificationPolling,
         startFollowedRoomsPolling,
         stopFollowedRoomNotificationPolling,

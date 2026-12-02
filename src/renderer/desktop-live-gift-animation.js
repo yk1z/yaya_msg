@@ -93,12 +93,29 @@
             });
         }
 
+        async function readPagFile(PAG, asset) {
+            const data = new Uint8Array(asset.bytes);
+            const file = await PAG.PAGFile.load(data.buffer);
+            if (!file) throw new Error('无法读取 PAG 礼物');
+            return file;
+        }
+
         async function playPag(asset, layer, job) {
             const PAG = await getPag(ipcRenderer);
             if (job.cancelled) return;
-            const data = new Uint8Array(asset.bytes);
-            const file = await PAG.PAGFile.load(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-            if (!file) throw new Error('无法读取 PAG 礼物');
+            let file;
+            try {
+                file = await readPagFile(PAG, asset);
+            } catch (error) {
+                if (!asset.cacheRepairToken || job.cancelled) throw error;
+                const { url, md5 } = job.item.giftAnimation;
+                const repaired = await ipcRenderer.invoke('load-live-gift-animation', {
+                    url, md5, cacheRepairToken: asset.cacheRepairToken
+                });
+                if (job.cancelled) return;
+                if (!repaired?.success || repaired.type !== 'pag') throw error;
+                file = await readPagFile(PAG, repaired);
+            }
             job.cleanups.push(() => file.destroy());
             if (job.cancelled) return;
             const canvas = document.createElement('canvas');

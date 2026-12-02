@@ -104,9 +104,11 @@
 
                 registerAnnouncementTab(tabId);
 
-                if (!announcementTabRegistered) {
+                const isDesktopRuntime = Boolean(window.desktop?.platform && window.desktop.platform !== 'web');
+                if (!announcementTabRegistered && !isDesktopRuntime) {
                     announcementTabRegistered = true;
                     announcementHeartbeatTimer = setInterval(() => {
+                        if (typeof document !== 'undefined' && document.hidden) return;
                         registerAnnouncementTab(tabId);
                     }, ANNOUNCEMENT_TAB_HEARTBEAT_MS);
 

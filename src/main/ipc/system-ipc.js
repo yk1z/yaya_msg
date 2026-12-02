@@ -1,11 +1,29 @@
-const { app, ipcMain, shell } = require('electron');
-const { handleDesktop, onDesktopSync } = require('./desktop-sender');
+const { app, BrowserWindow, ipcMain, net, shell } = require('electron');
+const { handleDesktop, onDesktop, onDesktopSync } = require('./desktop-sender');
+const { isTrustedDesktopSender } = require('../room-window');
 const systemService = require('../services/system-service');
+const { saveExportJsonl } = require('../services/message-index-client');
 const settingsService = require('../services/settings-service');
+const { clearDesktopBackground, getDesktopBackgroundUrl, saveDesktopBackground } = require('../services/desktop-background-service');
+const { appendLiveChatDiagnostics } = require('../services/live-chat-diagnostics-service');
+const { createSharedMemberDirectory } = require('../services/member-data-service');
 const { checkForUpdates, createUpdateDownloader } = require('../services/app-update-service');
 const { createUpdateInstaller } = require('../services/app-update-installer');
 const { getMainWindow } = require('../window');
 function registerSystemIpc() {
+    const broadcast = (channel, data, excluded = null) => {
+        for (const { webContents } of BrowserWindow.getAllWindows()) {
+            if (webContents !== excluded && isTrustedDesktopSender(webContents)) webContents.send(channel, data);
+        }
+    };
+    const memberDirectory = createSharedMemberDirectory({
+        fetch: (url, options) => net.fetch(url, options),
+        publish: payload => broadcast('member-directory-updated', payload)
+    });
+    handleDesktop(ipcMain, 'load-member-directory', async (_event, options) => {
+        const data = await memberDirectory.load(options?.force === true);
+        if (options?.background !== true) return data;
+    });
     const installer = createUpdateInstaller({ app, shell });
     const updater = createUpdateDownloader({
         getLatest: () => checkForUpdates(app.getVersion()),
@@ -20,9 +38,22 @@ function registerSystemIpc() {
             && event.sender !== getMainWindow()?.webContents) {
             throw new Error('请从主窗口的账号页操作');
         }
-        return settingsService.handleSyncRequest(payload);
+        if (payload?.action === 'background-get') return getDesktopBackgroundUrl();
+        if (payload?.action === 'background-save' || payload?.action === 'background-clear') {
+            const url = payload.action === 'background-save'
+                ? saveDesktopBackground(payload.payload?.dataUrl)
+                : clearDesktopBackground();
+            broadcast('desktop-background-changed', url, event.sender);
+            return url;
+        }
+        const result = settingsService.handleSyncRequest(payload);
+        if (payload?.action === 'set' && payload.payload?.key === 'theme' && (result === 'dark' || result === 'light')) {
+            broadcast('desktop-theme-changed', result, event.sender);
+        }
+        return result;
     });
-    handleDesktop(ipcMain, 'save-export-jsonl', (_event, payload) => systemService.saveExportJsonl(payload));
+    onDesktop(ipcMain, 'append-live-chat-diagnostics', (_event, payload) => appendLiveChatDiagnostics(payload));
+    handleDesktop(ipcMain, 'save-export-jsonl', (_event, payload) => saveExportJsonl(payload));
     handleDesktop(ipcMain, 'save-media-download', (_event, payload) => systemService.saveMediaDownload(payload));
     handleDesktop(ipcMain, 'begin-media-download', (event, payload) => systemService.beginMediaDownload(event.sender, payload));
     handleDesktop(ipcMain, 'append-media-download', (event, payload) => systemService.appendMediaDownload(event.sender, payload));

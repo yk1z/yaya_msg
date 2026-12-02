@@ -8,6 +8,7 @@ const { writeNetfaceLog, traceNetfaceRequest } = require('./netface-log');
 const { createNetfaceNotificationClient } = require('./netface-notification-client');
 
 function createNetfaceService({ invoke = pocketService.invoke, getToken = settingsService.getToken,
+    invalidateNimLoginInfoCache = pocketService.invalidateNimLoginInfoCache,
     createClient = createNimCommonlinkChatroomClient, createNotifications = createNetfaceNotificationClient, log = writeNetfaceLog } = {}) {
     const connections = new Map();
     const generations = new Map();
@@ -60,8 +61,8 @@ function createNetfaceService({ invoke = pocketService.invoke, getToken = settin
                 emit('netface-signal-status', { status: channels.every(v => ready.has(v)) ? 'connected' : 'connecting' });
             },
             onReconnecting: details => { log({ ...context, event: 'channel-reconnecting', channel: source, details }); ready.delete(source); emit('netface-signal-status', { status: 'reconnecting' }); },
-            onDisconnected: details => { log({ ...context, event: 'channel-disconnected', channel: source, transport: details?.source, code: details?.code, reason: details?.reason, details }); ready.delete(source); emit('netface-signal-status', { status: 'reconnecting' }); },
-            onError: error => { log({ ...context, event: 'channel-error', channel: source, code: error?.code, reason: error?.reason, errorName: error?.name, error }); ready.delete(source); emit('netface-signal-status', { status: 'disconnected' }); },
+            onDisconnected: details => { invalidateNimLoginInfoCache?.({ token }); log({ ...context, event: 'channel-disconnected', channel: source, transport: details?.source, code: details?.code, reason: details?.reason, details }); ready.delete(source); emit('netface-signal-status', { status: 'reconnecting' }); },
+            onError: error => { invalidateNimLoginInfoCache?.({ token }); log({ ...context, event: 'channel-error', channel: source, code: error?.code, reason: error?.reason, errorName: error?.name, error }); ready.delete(source); emit('netface-signal-status', { status: 'disconnected' }); },
             onMessage: message => {
                 const parsed = signal(message);
                 log({ ...context, event: 'signal-received', channel: source, messageType: parsed?.messageType, eventId: parsed?.eventId || parsed?.sourceId || eventId, message, parsed, accepted: Boolean(parsed) });
@@ -133,6 +134,7 @@ function createNetfaceService({ invoke = pocketService.invoke, getToken = settin
             emit('netface-signal-status', { status: 'connected' });
             return { success: true, connectionId };
         } catch (error) {
+            invalidateNimLoginInfoCache?.({ token });
             if (connections.get(sender.id)?.connectionId === connectionId) disconnect(sender.id);
             destroyClient(client);
             destroyClient(notifications);

@@ -227,9 +227,9 @@
                     })
                     .catch(error => {
                         console.warn('加载 yk1z 配置失败，保留本地配置:', error);
-                        yk1zHomeConfigPromise = Promise.resolve(readYk1zHomeConfigCache()
-                            || normalizeYk1zHomeConfig(DEFAULT_YK1Z_HOME_CONFIG));
-                        return yk1zHomeConfigPromise;
+                        yk1zHomeConfigPromise = null;
+                        return readYk1zHomeConfigCache()
+                            || normalizeYk1zHomeConfig(DEFAULT_YK1Z_HOME_CONFIG);
                     });
             }
 

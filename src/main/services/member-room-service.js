@@ -12,6 +12,15 @@ const SEND_INTERVAL_MS = 1500;
 const connections = new Map();
 const pendingConnectionIds = new Map();
 const observedSenders = new WeakSet();
+const postingPermissions = new WeakMap();
+
+async function observeRoomInfo(sender, payload, fetchInfo) {
+    const observation = { roomView: payload.roomView, channelId: String(payload.channelId), token: payload.token };
+    postingPermissions.set(sender, observation);
+    const result = await fetchInfo();
+    if (result?.success) observation.sendText = result.sendText;
+    return result;
+}
 
 function normalizeId(value, label) {
     const normalized = String(value || '').trim();
@@ -75,21 +84,26 @@ async function connectMemberRoom(sender, payload = {}) {
         assertConnectionStillRequested();
         const pa = generatePa() || '';
         [credentials, accountResult] = await Promise.all([
-            pocketService.invoke('get-nim-login-info', { token: pocketToken, pa }),
-            pocketService.invoke('login-check-token', { token: pocketToken, pa })
+            pocketService.invoke('get-nim-login-info', {
+                token: pocketToken,
+                pa,
+                ...(payload?.forceRefresh === true ? { forceRefresh: true } : {})
+            }),
+            pocketService.invoke('login-check-token', { token: pocketToken, pa, allowCache: true })
         ]);
         assertConnectionStillRequested();
+        if (!credentials?.success) throw new Error(credentials?.msg || '获取云信登录凭证失败');
     } catch (error) {
         if (pendingConnectionIds.get(sender.id) === connectionId) {
             pendingConnectionIds.delete(sender.id);
         }
         throw error;
     }
-    if (!credentials?.success) throw new Error(credentials?.msg || '获取云信登录凭证失败');
 
     const userInfo = accountResult?.success ? accountResult.userInfo || {} : {};
     if (!userInfo.userId) userInfo.userId = credentials.userId || '';
     const account = String(credentials.account || credentials.accid || '').trim();
+    const roomView = typeof payload.roomView === 'string' ? payload.roomView : '';
     assertConnectionStillRequested();
     const client = createSharedMemberRoomClient({
         appKey: MEMBER_ROOM_APP_KEY,
@@ -97,15 +111,30 @@ async function connectMemberRoom(sender, payload = {}) {
         token: credentials.token,
         serverId,
         channelId,
-        onConnected() {
+        ...(roomView ? {
+            allowTextOnly: true,
+            async authorizeText() {
+                if (!isCurrentConnection(sender.id, connectionId) || settingsService.getToken() !== pocketToken) {
+                    throw new Error('成员房间连接已失效');
+                }
+                const permission = postingPermissions.get(sender);
+                if (permission?.roomView === roomView && permission.channelId === channelId
+                    && permission.token === pocketToken && permission.sendText === false) {
+                    throw new Error('当前账号没有在这个房间发言的权限');
+                }
+            }
+        } : {}),
+        onConnected({ accepted }) {
             sendToRenderer(sender, 'member-room-status', connectionId, {
                 status: 'connected',
+                realtimeSubscribed: accepted.length > 0,
                 serverId,
                 channelId,
                 accountName: String(userInfo.nickname || account)
             });
         },
         onDisconnected() {
+            pocketService.invalidateNimLoginInfoCache?.({ token: pocketToken });
             sendToRenderer(sender, 'member-room-status', connectionId, {
                 status: 'disconnected',
                 serverId,
@@ -114,6 +143,9 @@ async function connectMemberRoom(sender, payload = {}) {
             });
         },
         onError(error) {
+            if (!client.connected) {
+                pocketService.invalidateNimLoginInfoCache?.({ token: pocketToken });
+            }
             sendToRenderer(sender, 'member-room-status', connectionId, {
                 status: client.connected ? 'connected' : 'disconnected',
                 serverId,
@@ -137,7 +169,7 @@ async function connectMemberRoom(sender, payload = {}) {
         lastSentAt: 0
     });
     try {
-        await client.connect();
+        const { accepted } = await client.connect();
         assertConnectionStillRequested();
         if (pendingConnectionIds.get(sender.id) === connectionId) {
             pendingConnectionIds.delete(sender.id);
@@ -147,11 +179,13 @@ async function connectMemberRoom(sender, payload = {}) {
             connectionId,
             serverId,
             channelId,
+            realtimeSubscribed: accepted.length > 0,
             accountId: account,
             userId: String(userInfo.userId || ''),
             accountName: String(userInfo.nickname || account)
         };
     } catch (error) {
+        pocketService.invalidateNimLoginInfoCache?.({ token: pocketToken });
         if (pendingConnectionIds.get(sender.id) === connectionId) {
             pendingConnectionIds.delete(sender.id);
         }
@@ -249,6 +283,7 @@ function closeAllMemberRoomConnections() {
 }
 
 module.exports = {
+    observeRoomInfo,
     closeAllMemberRoomConnections,
     connectMemberRoom,
     deleteMemberRoomMessage,

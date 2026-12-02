@@ -3,7 +3,7 @@
 const APP_KEY = '632feff1f4c838541ab75195d1ceb3fa';
 
 function createAccountImService({ readAuth, resolveCredentials, createClient, onReset = () => {},
-    setTimer = setTimeout, clearTimer = clearTimeout }) {
+    onCredentialFailure = () => {}, setTimer = setTimeout, clearTimer = clearTimeout }) {
     const owners = new Map();
     const observed = new WeakSet();
     let current = null;
@@ -61,7 +61,8 @@ function createAccountImService({ readAuth, resolveCredentials, createClient, on
             try {
                 if (!isCurrent(state)) return { success: false, status: 'cancelled' };
                 emit(state, 'connecting');
-                const credentials = await resolveCredentials(state.auth);
+                const forceRefresh = Boolean(state.refreshCredentials || state.attempt > 0);
+                const credentials = await resolveCredentials(forceRefresh ? { ...state.auth, forceRefresh: true } : state.auth);
                 if (!isCurrent(state)) return { success: false, status: 'cancelled' };
                 if (!credentials?.success || !credentials.token || !(credentials.account || credentials.accid)) {
                     throw new Error('云信登录凭证暂不可用');
@@ -75,6 +76,8 @@ function createAccountImService({ readAuth, resolveCredentials, createClient, on
                     rooms: [],
                     onDisconnected() {
                         if (!isCurrent(state) || state.client !== client) return;
+                        state.refreshCredentials = true;
+                        onCredentialFailure(state.auth);
                         state.client = null;
                         client.destroy();
                         scheduleRetry(state);
@@ -89,11 +92,14 @@ function createAccountImService({ readAuth, resolveCredentials, createClient, on
                 clearTimer(state.timer);
                 state.timer = null;
                 state.attempt = 0;
+                state.refreshCredentials = false;
                 emit(state, 'connected');
                 return { success: true, status: 'connected' };
             } catch (_) {
                 client?.destroy();
                 if (!isCurrent(state)) return { success: false, status: 'cancelled' };
+                state.refreshCredentials = true;
+                onCredentialFailure(state.auth);
                 state.client = null;
                 scheduleRetry(state);
                 return { success: false, status: 'reconnecting', msg: '云信连接暂时不可用，正在重试' };
@@ -145,7 +151,14 @@ function accountImService() {
             return { token: saved.p48Token || '', clientProfile: saved.p48ClientProfile || '', deviceId: saved.p48ClientDeviceId || '' };
         },
         async resolveCredentials(auth) {
-            return pocket.invoke('get-nim-login-info', { ...auth, pa: generatePa() || '' });
+            return pocket.invoke('get-nim-login-info', {
+                ...auth,
+                pa: generatePa() || '',
+                ...(auth?.forceRefresh === true ? { forceRefresh: true } : {})
+            });
+        },
+        onCredentialFailure(auth) {
+            pocket.invalidateNimLoginInfoCache?.(auth);
         },
         createClient: transport.createSharedMemberRoomClient,
         onReset() {

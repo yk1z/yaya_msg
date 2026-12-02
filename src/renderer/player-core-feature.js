@@ -56,7 +56,16 @@
         const LEGACY_FLV_FALLBACK_TIMEOUT_MS = 10000;
         const HLS_INITIAL_LOAD_TIMEOUT_MS = 15000;
         const HLS_RELOAD_MAX_ATTEMPTS = 4;
+        const DETECTED_MEDIA_TYPE_CACHE_LIMIT = 500;
         const detectedMediaTypeCache = new Map();
+
+        function setDetectedMediaTypeCache(key, value) {
+            detectedMediaTypeCache.delete(key);
+            detectedMediaTypeCache.set(key, value);
+            while (detectedMediaTypeCache.size > DETECTED_MEDIA_TYPE_CACHE_LIMIT) {
+                detectedMediaTypeCache.delete(detectedMediaTypeCache.keys().next().value);
+            }
+        }
 
         function getLiveReconnectDelay(attempt = 0) {
             return Math.min(5000 + Math.max(0, (Number(attempt) || 0) - 1) * 5000, 30000);
@@ -326,7 +335,7 @@
                     : '';
 
                 if (detectedType) {
-                    detectedMediaTypeCache.set(normalizedUrl, detectedType);
+                    setDetectedMediaTypeCache(normalizedUrl, detectedType);
                     console.info('[播放器] 检测到扩展名与内容不一致，按 FLV 点播加载');
                 }
                 return detectedType;
@@ -369,8 +378,15 @@
 
                 const result = await ipcRenderer.invoke('prepare-compat-vod', videoUrl);
                 const latestArt = getArt();
-                if (!latestArt || latestArt.video !== video || !result?.url) return;
+                if (!latestArt || latestArt.video !== video) {
+                    if (result?.url) {
+                        void ipcRenderer.invoke('release-compat-vod', result.url).catch(() => {});
+                    }
+                    return;
+                }
+                if (!result?.url) return;
 
+                video.yayaCompatVodUrl = result.url;
                 video.src = result.url;
                 video.load();
                 if (resumeAt > 0) {
@@ -1840,6 +1856,11 @@
                 if (typeof currentArt.yayaLiveCleanup === 'function') {
                     currentArt.yayaLiveCleanup();
                     currentArt.yayaLiveCleanup = null;
+                }
+                if (currentArt.video.yayaCompatVodUrl) {
+                    const compatVodUrl = currentArt.video.yayaCompatVodUrl;
+                    currentArt.video.yayaCompatVodUrl = '';
+                    void ipcRenderer.invoke('release-compat-vod', compatVodUrl).catch(() => {});
                 }
                 if (currentArt.video.yayaCompatFallbackTimer) {
                     clearTimeout(currentArt.video.yayaCompatFallbackTimer);

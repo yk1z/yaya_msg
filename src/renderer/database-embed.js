@@ -21,17 +21,29 @@
     }
     function restoreDatabaseScroll(host) {
         if (!savedScroll.length) return;
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (host.dataset.databaseMounted !== 'true') return;
+        const applySavedScroll = () => {
+            if (host.dataset.databaseMounted !== 'true') return true;
             const elements = scrollElements(host);
+            let needsRetry = false;
             for (const scroll of savedScroll) {
-                if (elements[scroll.index]) {
-                    elements[scroll.index].scrollTop = scroll.top;
-                    elements[scroll.index].scrollLeft = scroll.left;
+                const target = elements[scroll.index];
+                if (!target) continue;
+                target.scrollTop = scroll.top;
+                target.scrollLeft = scroll.left;
+                if (scroll.top > 0 && target.scrollHeight <= target.clientHeight) {
+                    needsRetry = true;
                 }
             }
+            return !needsRetry;
+        };
+        if (applySavedScroll()) {
             savedScroll = [];
-        }));
+            return;
+        }
+        requestAnimationFrame(() => {
+            applySavedScroll();
+            savedScroll = [];
+        });
     }
 
     function getDatabaseHost() {
@@ -104,6 +116,11 @@
         document.head.appendChild(style);
     }
 
+    function syncDatabaseTheme(host) {
+        if (!host) return;
+        host.classList.toggle('dark', document.documentElement.getAttribute('data-theme') === 'dark');
+    }
+
     async function mountDatabaseView() {
         const host = getDatabaseHost();
         if (!host) return;
@@ -114,6 +131,7 @@
             try {
                 const [styles, runtime] = await Promise.all([readDatabaseStyles(), ensureRuntime()]);
                 injectDatabaseStyles(styles);
+                syncDatabaseTheme(host);
                 host.replaceChildren();
                 databaseModule = runtime;
                 databaseModule.mountDatabaseApp?.(host);

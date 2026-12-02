@@ -4,11 +4,12 @@ const net = require('net');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { pipeline } = require('stream/promises');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const { app } = require('electron');
 const axios = require('axios');
-const ffmpeg = require('fluent-ffmpeg');
-const NodeMediaServer = require('node-media-server');
+let ffmpegModule = null;
+let ffmpegPathApplied = false;
+let NodeMediaServerCtor = null;
 const { reportIgnoredError } = require('../../common/error-utils');
 const settingsService = require('./settings-service');
 
@@ -18,10 +19,14 @@ const liveRecordSessions = new Map();
 const compatVodJobs = new Map();
 const compatVodCommands = new Map();
 const compatVodFiles = new Set();
+const compatVodTempFiles = new Set();
+const compatVodOwnerRefs = new Map();
+const compatVodFileRefs = new Map();
 const roomRadioRecordingSessions = new Map();
 const LIVE_RECORD_SHUTDOWN_TIMEOUT_MS = 30_000;
 const LIVE_RECORD_RECOVERY_MIN_AGE_MS = 15_000;
 const LIVE_RECORD_SESSION_IDLE_FINALIZE_MS = 90_000;
+const MAX_COMPAT_VOD_FILES = 3;
 let mediaShutdownInProgress = false;
 let liveRecordRecoveryPromise = null;
 
@@ -39,7 +44,13 @@ function resolveDevelopmentFfmpegPath() {
     }
 }
 
-const staticFfmpegPath = resolveDevelopmentFfmpegPath();
+let resolvedStaticFfmpegPath;
+function getStaticFfmpegPath() {
+    if (resolvedStaticFfmpegPath === undefined) {
+        resolvedStaticFfmpegPath = resolveDevelopmentFfmpegPath();
+    }
+    return resolvedStaticFfmpegPath;
+}
 
 function hasSystemFfmpeg() {
     try {
@@ -63,8 +74,9 @@ function resolveFfmpegConfig() {
         return { path: packagedFfmpegPath, source: 'packaged', isAvailable: true };
     }
 
-    if (staticFfmpegPath && fs.existsSync(staticFfmpegPath)) {
-        return { path: staticFfmpegPath, source: 'static', isAvailable: true };
+    const devFfmpegPath = getStaticFfmpegPath();
+    if (devFfmpegPath && fs.existsSync(devFfmpegPath)) {
+        return { path: devFfmpegPath, source: 'static', isAvailable: true };
     }
 
     if (hasSystemFfmpeg()) {
@@ -72,19 +84,59 @@ function resolveFfmpegConfig() {
     }
 
     return {
-        path: app?.isPackaged && packagedFfmpegPath ? packagedFfmpegPath : (staticFfmpegPath || ffmpegName),
+        path: app?.isPackaged && packagedFfmpegPath ? packagedFfmpegPath : (devFfmpegPath || ffmpegName),
         source: 'missing',
         isAvailable: false
     };
 }
 
-const ffmpegConfig = resolveFfmpegConfig();
-
-if (!ffmpegConfig.isAvailable) {
-    console.error('CRITICAL: FFmpeg binary not found:', ffmpegConfig.path);
+let resolvedFfmpegConfig = null;
+function getFfmpegConfig() {
+    if (!resolvedFfmpegConfig) {
+        resolvedFfmpegConfig = resolveFfmpegConfig();
+        if (!resolvedFfmpegConfig.isAvailable) {
+            console.error('CRITICAL: FFmpeg binary not found:', resolvedFfmpegConfig.path);
+        }
+    }
+    return resolvedFfmpegConfig;
 }
 
-ffmpeg.setFfmpegPath(ffmpegConfig.path);
+const ffmpegConfig = new Proxy({}, {
+    get(_target, prop) {
+        return getFfmpegConfig()[prop];
+    },
+    has(_target, prop) {
+        return prop in getFfmpegConfig();
+    },
+    ownKeys() {
+        return Reflect.ownKeys(getFfmpegConfig());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+        return Object.getOwnPropertyDescriptor(getFfmpegConfig(), prop);
+    }
+});
+
+function getFfmpeg() {
+    if (!ffmpegModule) {
+        ffmpegModule = require('fluent-ffmpeg');
+    }
+    if (!ffmpegPathApplied) {
+        ffmpegModule.setFfmpegPath(getFfmpegConfig().path);
+        ffmpegPathApplied = true;
+    }
+    return ffmpegModule;
+}
+
+function ffmpeg(...args) {
+    return getFfmpeg()(...args);
+}
+
+function getNodeMediaServer() {
+    if (!NodeMediaServerCtor) {
+        NodeMediaServerCtor = require('node-media-server');
+    }
+    return NodeMediaServerCtor;
+}
 
 const proxySessions = new Map();
 let mediaServer = null;
@@ -190,7 +242,8 @@ async function startMediaServer() {
         mediaServerStopPromise = null;
         const rtmpPort = await findAvailablePort(DEFAULT_RTMP_PORT);
         const httpPort = await findAvailablePort(DEFAULT_HTTP_PORT);
-        const nextServer = new NodeMediaServer({
+        const NodeMediaServerClass = getNodeMediaServer();
+        const nextServer = new NodeMediaServerClass({
             bind: MEDIA_SERVER_HOST,
             webadmin: { enable: false },
             store: { path: path.join(app.getPath('userData'), 'media-proxy') },
@@ -291,6 +344,13 @@ function removeMediaFile(filePath) {
     }
 }
 
+function removeMediaFileWithRetry(filePath) {
+    removeMediaFile(filePath);
+    if (!filePath || !fs.existsSync(filePath)) return;
+    const retryTimer = setTimeout(() => removeMediaFile(filePath), 1000);
+    retryTimer.unref?.();
+}
+
 function getClipErrorMessage(error, timedOut = false) {
     if (timedOut) {
         return '连接视频源超时，请确认回放仍可播放后重试';
@@ -328,7 +388,7 @@ function absolutizeHlsTagUri(line, baseUrl) {
     });
 }
 
-async function resolveHlsMediaPlaylist(sourceUrl, depth = 0) {
+async function resolveHlsMediaPlaylist(sourceUrl, signal, depth = 0) {
     if (depth > 3) {
         throw new Error('HLS 播放列表嵌套层级过深');
     }
@@ -336,8 +396,10 @@ async function resolveHlsMediaPlaylist(sourceUrl, depth = 0) {
     const response = await axios.get(sourceUrl, {
         responseType: 'text',
         timeout: 20_000,
+        signal,
         headers: { 'User-Agent': 'Mozilla/5.0' }
     });
+    const playlistUrl = response.request?.res?.responseUrl || sourceUrl;
     const text = String(response.data || '');
     if (!text.startsWith('#EXTM3U')) {
         throw new Error('视频地址没有返回有效的 HLS 播放列表');
@@ -349,19 +411,20 @@ async function resolveHlsMediaPlaylist(sourceUrl, depth = 0) {
         if (!lines[index].startsWith('#EXT-X-STREAM-INF')) continue;
         const bandwidth = Number(lines[index].match(/(?:^|,)BANDWIDTH=(\d+)/i)?.[1] || 0);
         const uri = lines.slice(index + 1).find(line => line && !line.startsWith('#'));
-        if (uri) variants.push({ bandwidth, url: resolveHlsUrl(uri, sourceUrl) });
+        if (uri) variants.push({ bandwidth, url: resolveHlsUrl(uri, playlistUrl) });
     }
 
     if (variants.length) {
         variants.sort((left, right) => right.bandwidth - left.bandwidth);
-        return resolveHlsMediaPlaylist(variants[0].url, depth + 1);
+        return resolveHlsMediaPlaylist(variants[0].url, signal, depth + 1);
     }
 
-    return { url: sourceUrl, lines };
+    return { url: playlistUrl, lines };
 }
 
-async function prepareHlsClipPlaylist(sourceUrl, clipStartTime, clipDuration) {
-    const resolved = await resolveHlsMediaPlaylist(sourceUrl);
+async function prepareHlsClipPlaylist(sourceUrl, clipStartTime, clipDuration, signal) {
+    const resolved = await resolveHlsMediaPlaylist(sourceUrl, signal);
+    signal.throwIfAborted();
     const segments = [];
     let cursor = 0;
     let pendingDuration = null;
@@ -473,7 +536,87 @@ function normalizeRemoteMediaUrl(value) {
     }
 }
 
-async function prepareCompatVod(remoteUrl) {
+function pinCompatVodFile(filePath, ownerId) {
+    if (ownerId == null) return;
+    const ownerKey = String(ownerId);
+    let ownedFiles = compatVodOwnerRefs.get(ownerKey);
+    if (!ownedFiles) {
+        ownedFiles = new Map();
+        compatVodOwnerRefs.set(ownerKey, ownedFiles);
+    }
+    ownedFiles.set(filePath, (ownedFiles.get(filePath) || 0) + 1);
+    let owners = compatVodFileRefs.get(filePath);
+    if (!owners) {
+        owners = new Set();
+        compatVodFileRefs.set(filePath, owners);
+    }
+    owners.add(ownerKey);
+}
+
+function evictUnusedCompatVodFiles() {
+    while (compatVodFiles.size > MAX_COMPAT_VOD_FILES) {
+        let evicted = false;
+        for (const candidate of compatVodFiles) {
+            const owners = compatVodFileRefs.get(candidate);
+            if (owners && owners.size > 0) continue;
+            compatVodFiles.delete(candidate);
+            removeMediaFile(candidate);
+            evicted = true;
+            break;
+        }
+        if (!evicted) break;
+    }
+}
+
+function touchCompatVodFile(filePath) {
+    compatVodFiles.delete(filePath);
+    compatVodFiles.add(filePath);
+    evictUnusedCompatVodFiles();
+}
+
+function resolveCompatVodPath(fileRef) {
+    const raw = String(fileRef || '').trim();
+    if (!raw) return '';
+    try {
+        if (/^file:\/\//i.test(raw)) return fileURLToPath(raw);
+    } catch {
+        return '';
+    }
+    return raw;
+}
+
+function releaseCompatVod(ownerId, fileRef = '') {
+    if (ownerId == null) return { success: true };
+    const ownerKey = String(ownerId);
+    const ownedFiles = compatVodOwnerRefs.get(ownerKey);
+    if (!ownedFiles || !ownedFiles.size) return { success: true };
+    const targetPath = resolveCompatVodPath(fileRef);
+    if (fileRef && !targetPath) return { success: true };
+    const targets = targetPath ? [targetPath] : ownedFiles.keys();
+    for (const filePath of targets) {
+        const count = ownedFiles.get(filePath);
+        if (!count) continue;
+        if (targetPath && count > 1) {
+            ownedFiles.set(filePath, count - 1);
+            continue;
+        }
+        ownedFiles.delete(filePath);
+        const owners = compatVodFileRefs.get(filePath);
+        if (owners) {
+            owners.delete(ownerKey);
+            if (!owners.size) compatVodFileRefs.delete(filePath);
+        }
+    }
+    if (!ownedFiles.size) compatVodOwnerRefs.delete(ownerKey);
+    evictUnusedCompatVodFiles();
+    return { success: true };
+}
+
+function releaseCompatVodOwner(ownerId) {
+    return releaseCompatVod(ownerId);
+}
+
+async function prepareCompatVod(remoteUrl, ownerId = null) {
     const sourceUrl = normalizeRemoteMediaUrl(remoteUrl);
     if (!sourceUrl) {
         throw new Error('视频地址无效');
@@ -485,17 +628,33 @@ async function prepareCompatVod(remoteUrl) {
     const cacheKey = crypto.createHash('sha256').update(sourceUrl).digest('hex').slice(0, 20);
     const outputPath = path.join(app.getPath('temp'), `yaya-vod-compat-${cacheKey}.mp4`);
 
-    if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
-        compatVodFiles.add(outputPath);
-        return { url: pathToFileURL(outputPath).href, cached: true };
-    }
+    pinCompatVodFile(outputPath, ownerId);
+    try {
+        if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
+            touchCompatVodFile(outputPath);
+            return { url: pathToFileURL(outputPath).href, cached: true };
+        }
 
-    if (compatVodJobs.has(sourceUrl)) {
-        return compatVodJobs.get(sourceUrl);
+        let job = compatVodJobs.get(sourceUrl);
+        if (!job) {
+            job = convertCompatVod(sourceUrl, outputPath, cacheKey).finally(() => compatVodJobs.delete(sourceUrl));
+            compatVodJobs.set(sourceUrl, job);
+        }
+        return await job;
+    } catch (error) {
+        releaseCompatVod(ownerId, outputPath);
+        throw error;
     }
+}
 
-    const job = new Promise((resolve, reject) => {
+function convertCompatVod(sourceUrl, outputPath, cacheKey) {
+    return new Promise((resolve, reject) => {
         removeMediaFile(outputPath);
+        const tempOutputPath = path.join(
+            app.getPath('temp'),
+            `yaya-vod-compat-${cacheKey}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.part.mp4`
+        );
+        compatVodTempFiles.add(tempOutputPath);
 
         const command = ffmpeg(sourceUrl)
             .inputOptions([
@@ -515,30 +674,41 @@ async function prepareCompatVod(remoteUrl) {
                 '-avoid_negative_ts make_zero',
                 '-movflags +faststart'
             ])
-            .output(outputPath);
+            .output(tempOutputPath);
 
         compatVodCommands.set(sourceUrl, command);
         command
             .on('end', () => {
                 compatVodCommands.delete(sourceUrl);
-                compatVodFiles.add(outputPath);
-                resolve({ url: pathToFileURL(outputPath).href, cached: false });
+                compatVodTempFiles.delete(tempOutputPath);
+                try {
+                    if (!fs.existsSync(tempOutputPath) || fs.statSync(tempOutputPath).size <= 0) {
+                        throw new Error('输出文件为空');
+                    }
+                    try {
+                        fs.renameSync(tempOutputPath, outputPath);
+                    } catch (renameError) {
+                        if (renameError?.code !== 'EXDEV') throw renameError;
+                        fs.copyFileSync(tempOutputPath, outputPath);
+                        removeMediaFile(tempOutputPath);
+                    }
+                    touchCompatVodFile(outputPath);
+                    resolve({ url: pathToFileURL(outputPath).href, cached: false });
+                } catch (error) {
+                    removeMediaFile(tempOutputPath);
+                    console.error('[兼容播放] 写入缓存文件失败:', error);
+                    reject(new Error('旧版直播兼容处理失败'));
+                }
             })
             .on('error', (error) => {
                 compatVodCommands.delete(sourceUrl);
-                removeMediaFile(outputPath);
+                compatVodTempFiles.delete(tempOutputPath);
+                removeMediaFile(tempOutputPath);
                 console.error('[兼容播放] 视频转封装失败:', error);
                 reject(new Error('旧版直播兼容处理失败'));
             })
             .run();
     });
-
-    compatVodJobs.set(sourceUrl, job);
-    try {
-        return await job;
-    } finally {
-        compatVodJobs.delete(sourceUrl);
-    }
 }
 
 function normalizeProxyPayload(payload) {
@@ -717,14 +887,29 @@ function getAvailableDiskBytes(folderPath) {
     }
 }
 
+async function getAvailableDiskBytesAsync(folderPath) {
+    if (typeof fs.promises?.statfs !== 'function') {
+        return getAvailableDiskBytes(folderPath);
+    }
+    try {
+        const stats = await fs.promises.statfs(folderPath);
+        return Number(stats.bavail) * Number(stats.bsize);
+    } catch (error) {
+        reportIgnoredError(error, 'media-service:live-record-disk-space');
+        return Number.POSITIVE_INFINITY;
+    }
+}
+
 function clearLiveRecordTimers(task) {
     if (!task) return;
     if (task.diskCheckTimer) clearInterval(task.diskCheckTimer);
     if (task.forceStopTimer) clearTimeout(task.forceStopTimer);
     if (task.forceFinalizeTimer) clearTimeout(task.forceFinalizeTimer);
+    if (task.downloadIdleTimer) clearTimeout(task.downloadIdleTimer);
     task.diskCheckTimer = null;
     task.forceStopTimer = null;
     task.forceFinalizeTimer = null;
+    task.downloadIdleTimer = null;
 }
 
 function replyMediaEvent(event, channel, payload) {
@@ -1245,16 +1430,24 @@ function startRecord(event, {
             msg: isRoomRadioRecord ? '正在录制上麦音频...' : '正在录制直播...',
             status: 'recording'
         });
-        task.diskCheckTimer = setInterval(() => {
-            if (task.stopRequested || task.finalizing) return;
-            if (getAvailableDiskBytes(task.tempFolder) >= LIVE_RECORD_MIN_FREE_BYTES) return;
-            replyMediaEvent(event, 'download-status', {
-                taskId: normalizedTaskId,
-                msg: '磁盘剩余空间不足，正在自动停止并保存...',
-                status: 'processing'
-            });
-            requestLiveRecordStop(event, task, 'low-disk');
+        let diskChecking = false;
+        task.diskCheckTimer = setInterval(async () => {
+            if (diskChecking || task.stopRequested || task.finalizing || task.completed) return;
+            diskChecking = true;
+            try {
+                const freeBytes = await getAvailableDiskBytesAsync(task.tempFolder);
+                if (task.stopRequested || task.finalizing || task.completed || freeBytes >= LIVE_RECORD_MIN_FREE_BYTES) return;
+                replyMediaEvent(event, 'download-status', {
+                    taskId: normalizedTaskId,
+                    msg: '磁盘剩余空间不足，正在自动停止并保存...',
+                    status: 'processing'
+                });
+                requestLiveRecordStop(event, task, 'low-disk');
+            } finally {
+                diskChecking = false;
+            }
         }, LIVE_RECORD_DISK_CHECK_INTERVAL_MS);
+        task.diskCheckTimer.unref?.();
     };
 
     command
@@ -1340,14 +1533,16 @@ function cancelDownload(event, { taskId }) {
 
     task.canceled = true;
     clearLiveRecordTimers(task);
+    clearTimeout(task.downloadIdleTimer);
     const canceledLiveRecordSession = liveRecordTask?.liveRecordSession || null;
     if (canceledLiveRecordSession) {
         clearLiveRecordSessionFinalizeTimer(canceledLiveRecordSession);
         liveRecordSessions.delete(canceledLiveRecordSession.sessionId);
     }
-    stopCommand(task.command);
     activeCommands.delete(taskId);
     recordCommands.delete(taskId);
+    task.abortController?.abort();
+    stopCommand(task.command);
     if (liveRecordTask && typeof task.resolveCompletion === 'function') {
         task.resolveCompletion({ status: 'canceled', msg: '任务已取消', outputPath: '' });
         task.resolveCompletion = null;
@@ -1373,7 +1568,7 @@ function cancelDownload(event, { taskId }) {
         }
     }, 1000);
 
-    event.reply('download-status', { taskId, msg: '任务已取消', status: 'canceled' });
+    replyMediaEvent(event, 'download-status', { taskId, msg: '任务已取消', status: 'canceled' });
 }
 
 async function clipVod(event, { url, fileName, startTime, duration, taskId, savePath }) {
@@ -1382,7 +1577,7 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
     const clipDuration = Number(duration);
 
     if (!ffmpegConfig.isAvailable) {
-        event.reply('download-status', {
+        replyMediaEvent(event, 'download-status', {
             taskId,
             msg: 'FFmpeg 不可用，请检查安装文件',
             status: 'error'
@@ -1392,7 +1587,7 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
 
     if (!sourceUrl || !Number.isFinite(clipStartTime) || clipStartTime < 0
         || !Number.isFinite(clipDuration) || clipDuration <= 0) {
-        event.reply('download-status', {
+        replyMediaEvent(event, 'download-status', {
             taskId,
             msg: '切片参数无效，请重新选择起点和终点',
             status: 'error'
@@ -1400,65 +1595,97 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
         return;
     }
 
-    const downloadFolder = resolveDownloadFolder(savePath);
-    const finalOutputPath = path.join(downloadFolder, `${sanitizeFileName(fileName)}.mp4`);
+    let downloadFolder;
+    let temporaryPath;
+    try {
+        downloadFolder = resolveDownloadFolder(savePath);
+        fs.mkdirSync(downloadFolder, { recursive: true });
+        temporaryPath = path.join(downloadFolder, `.yaya-clip-${crypto.randomUUID()}.part.mp4`);
+    } catch (error) {
+        replyMediaEvent(event, 'download-status', {
+            taskId,
+            msg: `无法使用切片保存目录：${error.message}`,
+            status: 'error'
+        });
+        return;
+    }
+
     const remoteHls = isRemoteHlsUrl(sourceUrl);
+    const task = {
+        path: temporaryPath,
+        tempPath: '',
+        abortController: remoteHls ? new AbortController() : null,
+        command: null,
+        canceled: false
+    };
+    activeCommands.set(taskId, task);
+
     let clipInputUrl = sourceUrl;
     let accurateOutputSeekTime = 0;
-    let tempPlaylistPath = '';
+    const isActive = () => activeCommands.get(taskId) === task && !task.canceled;
 
-    console.log(`[切片任务] 目标路径: ${finalOutputPath}`);
+    const complete = (status, msg) => {
+        if (task.downloadIdleTimer) {
+            clearTimeout(task.downloadIdleTimer);
+            task.downloadIdleTimer = null;
+        }
+        removeMediaFile(task.tempPath);
+        if (status === 'success') removeMediaFile(temporaryPath);
+        else removeMediaFileWithRetry(temporaryPath);
+        if (!isActive()) return;
+        activeCommands.delete(taskId);
+        replyMediaEvent(event, 'download-status', { taskId, msg, status });
+    };
+
+    const fail = (error) => {
+        if (isActive()) console.error('切片下载失败:', error);
+        complete('error', getClipErrorMessage(error));
+    };
 
     if (remoteHls) {
-        event.reply('download-status', {
+        replyMediaEvent(event, 'download-status', {
             taskId,
             msg: '正在解析 HLS 分片时间轴...',
             status: 'processing'
         });
         try {
-            const prepared = await prepareHlsClipPlaylist(sourceUrl, clipStartTime, clipDuration);
+            const prepared = await prepareHlsClipPlaylist(sourceUrl, clipStartTime, clipDuration, task.abortController.signal);
+            task.abortController = null;
+            task.tempPath = prepared.tempPlaylistPath;
+            if (!isActive()) {
+                removeMediaFile(task.tempPath);
+                return;
+            }
             clipInputUrl = prepared.inputUrl;
             accurateOutputSeekTime = prepared.seekTime;
-            tempPlaylistPath = prepared.tempPlaylistPath;
         } catch (error) {
-            console.error('准备 HLS 切片时间轴失败:', error);
-            event.reply('download-status', {
-                taskId,
-                msg: getClipErrorMessage(error),
-                status: 'error'
-            });
+            fail(error);
             return;
         }
     }
 
     const finishClip = () => {
-        if (!activeCommands.has(taskId)) {
+        if (!isActive()) {
+            complete('success', '切片完成');
             return;
         }
 
-        let outputStats;
         try {
-            outputStats = fs.statSync(finalOutputPath);
+            const outputStats = fs.statSync(temporaryPath, { throwIfNoEntry: false });
+            if (!outputStats?.isFile() || outputStats.size <= 0) {
+                complete('error', '所选时间段未读取到视频数据，请确认回放可播放到该位置后重试');
+                return;
+            }
+
+            const outputPath = getUniqueMediaPath(downloadFolder, fileName || `回放切片_${Date.now()}`, '.mp4');
+            fs.renameSync(temporaryPath, outputPath);
+            complete('success', '切片完成');
         } catch (error) {
-            outputStats = null;
+            complete('error', `无法保存切片：${error.message}`);
         }
-
-        activeCommands.delete(taskId);
-        removeMediaFile(tempPlaylistPath);
-        if (!outputStats?.isFile() || outputStats.size <= 0) {
-            removeMediaFile(finalOutputPath);
-            event.reply('download-status', {
-                taskId,
-                msg: '所选时间段未读取到视频数据，请确认回放可播放到该位置后重试',
-                status: 'error'
-            });
-            return;
-        }
-
-        event.reply('download-status', { taskId, msg: '切片完成', status: 'success' });
     };
 
-    event.reply('download-status', {
+    replyMediaEvent(event, 'download-status', {
         taskId,
         msg: remoteHls ? '正在连接并定位 HLS 分片...' : '正在连接并定位视频...',
         status: 'processing'
@@ -1511,97 +1738,60 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
         '-avoid_negative_ts make_zero'
     ];
 
-    const command = ffmpeg(clipInputUrl)
-        .inputOptions(inputOptions)
-        .outputOptions(outputOptions)
-        .output(finalOutputPath);
-
-    activeCommands.set(taskId, { command, path: finalOutputPath, tempPath: tempPlaylistPath });
-
-    let phase1Finished = false;
-    let timedOut = false;
-    let noProgressTimer = null;
-
-    const clearNoProgressTimer = () => {
-        if (noProgressTimer) {
-            clearTimeout(noProgressTimer);
-            noProgressTimer = null;
-        }
-    };
-
     const armNoProgressTimer = () => {
-        clearNoProgressTimer();
-        noProgressTimer = setTimeout(() => {
-            if (phase1Finished || !activeCommands.has(taskId)) return;
-
-            timedOut = true;
-            phase1Finished = true;
-            activeCommands.delete(taskId);
-            event.reply('download-status', {
-                taskId,
-                msg: getClipErrorMessage(null, true),
-                status: 'error'
-            });
-            stopCommand(command);
-            removeMediaFile(tempPlaylistPath);
-            removeMediaFile(finalOutputPath);
+        clearTimeout(task.downloadIdleTimer);
+        task.downloadIdleTimer = setTimeout(() => {
+            if (!isActive()) return;
+            stopCommand(task.command);
+            complete('error', getClipErrorMessage(null, true));
         }, CLIP_NO_PROGRESS_TIMEOUT_MS);
+        task.downloadIdleTimer.unref?.();
     };
 
-    armNoProgressTimer();
-
-    command
-        .on('start', () => {
-            event.reply('download-status', {
-                taskId,
-                msg: remoteHls
-                    ? '正在读取目标分片并精确定位起点...'
-                    : '正在读取视频源并定位切片起点...',
-                status: 'processing'
-            });
-        })
-        .on('progress', (progress) => {
-            if (phase1Finished) return;
-            armNoProgressTimer();
-
-            let percent = 0;
-            if (progress.timemark) {
-                const timeParts = progress.timemark.split(':');
-                const seconds = (+timeParts[0]) * 3600 + (+timeParts[1]) * 60 + (+timeParts[2]);
-                percent = (seconds / clipDuration) * 100;
-            }
-
-            event.reply('download-progress', {
-                taskId,
-                percent: Math.min(99, Number(percent.toFixed(1))),
-                msg: '正在截取片段...'
-            });
-        })
-        .on('end', () => {
-            if (phase1Finished) return;
-            phase1Finished = true;
-            clearNoProgressTimer();
-            finishClip();
-        })
-        .on('error', (error) => {
-            console.error('切片下载失败:', error);
-            clearNoProgressTimer();
-            if (phase1Finished) return;
-
-            phase1Finished = true;
-            activeCommands.delete(taskId);
-            removeMediaFile(tempPlaylistPath);
-            removeMediaFile(finalOutputPath);
-
-            if (!timedOut && !error.message.includes('SIGKILL')) {
-                event.reply('download-status', {
+    try {
+        const command = ffmpeg(clipInputUrl)
+            .inputOptions(inputOptions)
+            .outputOptions(outputOptions)
+            .output(temporaryPath);
+        task.command = command;
+        command
+            .on('start', () => {
+                if (!isActive()) {
+                    stopCommand(command);
+                    return;
+                }
+                replyMediaEvent(event, 'download-status', {
                     taskId,
-                    msg: getClipErrorMessage(error),
-                    status: 'error'
+                    msg: remoteHls
+                        ? '正在读取目标分片并精确定位起点...'
+                        : '正在读取视频源并定位切片起点...',
+                    status: 'processing'
                 });
-            }
-        })
-        .run();
+            })
+            .on('progress', (progress) => {
+                if (!isActive()) return;
+                armNoProgressTimer();
+
+                let percent = 0;
+                if (progress.timemark) {
+                    const timeParts = progress.timemark.split(':');
+                    const seconds = (+timeParts[0]) * 3600 + (+timeParts[1]) * 60 + (+timeParts[2]);
+                    percent = (seconds / clipDuration) * 100;
+                }
+
+                replyMediaEvent(event, 'download-progress', {
+                    taskId,
+                    percent: Math.min(99, Number(percent.toFixed(1))),
+                    msg: '正在截取片段...'
+                });
+            })
+            .on('end', finishClip)
+            .on('error', fail);
+        armNoProgressTimer();
+        command.run();
+    } catch (error) {
+        fail(error);
+    }
 }
 
 async function startProxy(remotePayload, {
@@ -1644,11 +1834,16 @@ async function startProxy(remotePayload, {
         let settled = false;
         let command = null;
         let readinessFallbackTimer = null;
+        const releaseSession = () => {
+            if (proxySessions.get(ownerId) !== session) return;
+            proxySessions.delete(ownerId);
+            if (!proxySessions.size && !mediaServerStartPromise) stopMediaServer();
+        };
         const timer = setTimeout(() => {
             if (settled) return;
             settled = true;
             stopCommand(command);
-            if (proxySessions.get(ownerId) === session) proxySessions.delete(ownerId);
+            releaseSession();
             reject(new Error('媒体代理启动超时'));
         }, Math.max(1000, Number(startTimeoutMs) || PROXY_START_TIMEOUT_MS));
 
@@ -1667,13 +1862,13 @@ async function startProxy(remotePayload, {
                 console.error(`${errorPrefix}:`, errorMessage);
             }
             if (settled) {
-                if (proxySessions.get(ownerId) === session) proxySessions.delete(ownerId);
+                releaseSession();
                 return;
             }
             settled = true;
             clearTimeout(timer);
             clearTimeout(readinessFallbackTimer);
-            if (proxySessions.get(ownerId) === session) proxySessions.delete(ownerId);
+            releaseSession();
             reject(new Error(`媒体代理启动失败: ${error.message}`));
         };
 
@@ -1698,6 +1893,15 @@ async function startProxy(remotePayload, {
             })
             .on('codecData', () => {
                 if (waitForInputReady) settleSuccess();
+            })
+            .on('end', () => {
+                clearTimeout(timer);
+                clearTimeout(readinessFallbackTimer);
+                releaseSession();
+                if (!settled) {
+                    settled = true;
+                    reject(new Error('媒体代理已结束'));
+                }
             })
             .on('error', settleFailure);
 
@@ -1748,10 +1952,31 @@ function remuxRecoveredLiveRecording(inputPath, outputPath) {
     });
 }
 
+async function removeAbandonedCompatVodFiles(tempFolder, entries, minAgeMs) {
+    const cacheFilePattern = /^yaya-vod-compat-[a-f0-9]{20}(?:\.\d+\.[a-f0-9]{8}\.part)?\.mp4$/;
+    const isTracked = file => compatVodTempFiles.has(file) || compatVodFiles.has(file) || compatVodFileRefs.has(file);
+    const cutoff = Date.now() - Math.max(0, Number(minAgeMs) || 0);
+    for (const entry of entries) {
+        if (!entry.isFile() || !cacheFilePattern.test(entry.name)) continue;
+        const file = path.join(tempFolder, entry.name);
+        if (isTracked(file)) continue;
+        const stat = await fs.promises.stat(file).catch(() => null);
+        if (stat?.isFile() && stat.mtimeMs <= cutoff && !isTracked(file)) removeMediaFile(file);
+    }
+}
+
 async function performInterruptedLiveRecordingRecovery({
     minAgeMs = LIVE_RECORD_RECOVERY_MIN_AGE_MS
 } = {}) {
     const tempFolder = app.getPath('temp');
+    let entries = [];
+    try {
+        entries = await fs.promises.readdir(tempFolder, { withFileTypes: true });
+    } catch (error) {
+        return { recovered: 0, preserved: 0, failed: 0 };
+    }
+
+    await removeAbandonedCompatVodFiles(tempFolder, entries, minAgeMs);
     const settings = settingsService.readSettings();
     const clipDownloadFolder = resolveDownloadFolder(String(settings.yaya_path_clip || '').trim());
     const liveDownloadFolder = resolveDownloadFolder(String(settings.yaya_path_live || '').trim());
@@ -1759,13 +1984,6 @@ async function performInterruptedLiveRecordingRecovery({
         fs.promises.mkdir(clipDownloadFolder, { recursive: true }),
         fs.promises.mkdir(liveDownloadFolder, { recursive: true })
     ]);
-
-    let entries = [];
-    try {
-        entries = await fs.promises.readdir(tempFolder, { withFileTypes: true });
-    } catch (error) {
-        return { recovered: 0, preserved: 0, failed: 0 };
-    }
 
     const staleFiles = entries
         .filter(entry => entry.isFile() && /^未完成_.*\.ts$/i.test(entry.name))
@@ -1881,7 +2099,12 @@ async function finalizeLiveRecordingsBeforeQuit(timeoutMs = LIVE_RECORD_SHUTDOWN
 function cleanupMediaTasks() {
     for (const ownerId of proxySessions.keys()) stopLiveProxy(ownerId, true);
 
-    activeCommands.forEach((task) => stopCommand(task.command));
+    activeCommands.forEach((task) => {
+        task.canceled = true;
+        clearTimeout(task.downloadIdleTimer);
+        task.abortController?.abort();
+        stopCommand(task.command);
+    });
     recordCommands.forEach((task) => {
         task.canceled = true;
         clearLiveRecordTimers(task);
@@ -1895,6 +2118,10 @@ function cleanupMediaTasks() {
     compatVodJobs.clear();
     compatVodFiles.forEach(removeMediaFile);
     compatVodFiles.clear();
+    compatVodOwnerRefs.clear();
+    compatVodFileRefs.clear();
+    compatVodTempFiles.forEach(removeMediaFile);
+    compatVodTempFiles.clear();
     roomRadioRecordingSessions.forEach((session) => {
         session.finalized = true;
         removeMediaFile(session.tempInputPath);
@@ -1906,12 +2133,18 @@ function cleanupMediaTasks() {
 }
 
 function downloadVod(event, { url, fileName, taskId, savePath }) {
-    const sourceUrl = String(url || '').trim();
-    const downloadFolder = resolveDownloadFolder(savePath);
-    const outputPath = path.join(downloadFolder, `${fileName}.mp4`);
+    const sourceUrl = normalizeRemoteMediaUrl(url);
+    if (!sourceUrl) {
+        replyMediaEvent(event, 'download-status', {
+            taskId,
+            msg: '下载地址无效',
+            status: 'error'
+        });
+        return;
+    }
 
     if (!ffmpegConfig.isAvailable) {
-        event.reply('download-status', {
+        replyMediaEvent(event, 'download-status', {
             taskId,
             msg: 'FFmpeg 不可用，请检查系统环境或打包资源',
             status: 'error'
@@ -1919,47 +2152,125 @@ function downloadVod(event, { url, fileName, taskId, savePath }) {
         return;
     }
 
-    const inputOptions = ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps'];
+    let downloadFolder;
+    let temporaryPath;
+    try {
+        downloadFolder = resolveDownloadFolder(savePath);
+        fs.mkdirSync(downloadFolder, { recursive: true });
+        temporaryPath = path.join(downloadFolder, `.yaya-download-${crypto.randomUUID()}.part.mp4`);
+    } catch (error) {
+        replyMediaEvent(event, 'download-status', {
+            taskId,
+            msg: `无法使用回放保存目录：${error.message}`,
+            status: 'error'
+        });
+        return;
+    }
 
-    const command = ffmpeg(sourceUrl)
-        .inputOptions(inputOptions)
-        .outputOptions('-c copy');
+    let task;
+    let settled = false;
+    const baseName = fileName || `回放_${Date.now()}`;
+    const fail = (message) => {
+        if (task?.downloadIdleTimer) {
+            clearTimeout(task.downloadIdleTimer);
+            task.downloadIdleTimer = null;
+        }
+        removeMediaFileWithRetry(temporaryPath);
+        if (settled) return;
+        settled = true;
+        if (activeCommands.get(taskId) === task) activeCommands.delete(taskId);
+        if (!task?.canceled) replyMediaEvent(event, 'download-status', { taskId, msg: message, status: 'error' });
+    };
+    const timeoutMessage = '读取视频源超时，请检查网络后重试';
+    const armDownloadTimeout = () => {
+        clearTimeout(task.downloadIdleTimer);
+        task.downloadIdleTimer = setTimeout(() => {
+            stopCommand(task.command);
+            fail(timeoutMessage);
+        }, CLIP_NO_PROGRESS_TIMEOUT_MS);
+        task.downloadIdleTimer.unref?.();
+    };
 
-    activeCommands.set(taskId, { command, path: outputPath });
+    try {
+        const inputOptions = [
+            '-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps',
+            '-rw_timeout', String(CLIP_READ_TIMEOUT_US)
+        ];
+        const command = ffmpeg(sourceUrl)
+            .inputOptions(inputOptions)
+            .outputOptions('-xerror', '-c', 'copy');
+        task = { command, path: temporaryPath, canceled: false };
+        activeCommands.set(taskId, task);
+        armDownloadTimeout();
 
-    command
-        .on('start', () => {
-            event.reply('download-status', { taskId, msg: '正在解析...', status: 'start' });
-        })
-        .on('progress', (progress) => {
-            event.reply('download-progress', {
-                taskId,
-                percent: progress.percent || 0,
-                timemark: progress.timemark
-            });
-        })
-        .on('error', () => {
-            activeCommands.delete(taskId);
-            event.reply('download-status', { taskId, msg: '下载失败', status: 'error' });
-        })
-        .on('end', () => {
-            activeCommands.delete(taskId);
-            event.reply('download-status', { taskId, msg: '下载完成', status: 'success' });
-        })
-        .save(outputPath);
+        command
+            .on('start', () => {
+                if (task.canceled || settled) {
+                    stopCommand(command);
+                    return;
+                }
+                replyMediaEvent(event, 'download-status', { taskId, msg: '正在解析...', status: 'start' });
+            })
+            .on('progress', (progress) => {
+                if (task.canceled || settled) return;
+                armDownloadTimeout();
+                replyMediaEvent(event, 'download-progress', {
+                    taskId,
+                    percent: progress.percent || 0,
+                    timemark: progress.timemark
+                });
+            })
+            .on('error', (error, _stdout, stderr) => {
+                const timedOut = /timed? out|timeout|error number -138/i.test(`${error?.message || ''}\n${stderr || ''}`);
+                fail(timedOut ? timeoutMessage : '下载失败');
+            })
+            .on('end', () => {
+                clearTimeout(task.downloadIdleTimer);
+                if (task.canceled || activeCommands.get(taskId) !== task) {
+                    removeMediaFile(temporaryPath);
+                    return;
+                }
+                try {
+                    const outputPath = getUniqueMediaPath(downloadFolder, baseName, '.mp4');
+                    fs.renameSync(temporaryPath, outputPath);
+                    settled = true;
+                    activeCommands.delete(taskId);
+                    replyMediaEvent(event, 'download-status', { taskId, msg: '下载完成', status: 'success' });
+                } catch (error) {
+                    fail(`无法保存回放：${error.message}`);
+                }
+            })
+            .save(temporaryPath);
+    } catch (error) {
+        fail(`无法启动回放下载：${error.message}`);
+    }
 }
 
-async function downloadDanmu(event, { url, fileName, savePath }) {
+async function downloadDanmu(event, { url, fileName, savePath, requestId }) {
+    let tempPath = '';
     try {
+        const sourceUrl = normalizeRemoteMediaUrl(url);
+        if (!sourceUrl) {
+            throw new Error('弹幕地址无效');
+        }
         const downloadFolder = resolveDownloadFolder(savePath);
-        const outputPath = path.join(downloadFolder, sanitizeFileName(fileName));
-        const response = await axios.get(url, { responseType: 'text' });
+        await fs.promises.mkdir(downloadFolder, { recursive: true });
+        const safeName = sanitizeFileName(fileName || `弹幕_${Date.now()}.lrc`);
+        const rawExt = path.extname(safeName);
+        const ext = rawExt || '.lrc';
+        const baseName = path.basename(safeName, rawExt) || `弹幕_${Date.now()}`;
+        tempPath = path.join(downloadFolder, `.yaya-danmu-${crypto.randomUUID()}.part${ext}`);
+        const response = await axios.get(sourceUrl, { responseType: 'text', timeout: 20000 });
 
-        fs.writeFileSync(outputPath, response.data);
-        event.reply('danmu-download-reply', { success: true, path: outputPath });
+        await fs.promises.writeFile(tempPath, response.data);
+        const outputPath = getUniqueMediaPath(downloadFolder, baseName, ext);
+        fs.renameSync(tempPath, outputPath);
+        tempPath = '';
+        replyMediaEvent(event, 'danmu-download-reply', { requestId, success: true, path: outputPath });
     } catch (error) {
+        removeMediaFile(tempPath);
         console.error('Download Danmu Error:', error);
-        event.reply('danmu-download-reply', { success: false, msg: error.message });
+        replyMediaEvent(event, 'danmu-download-reply', { requestId, success: false, msg: error.message });
     }
 }
 
@@ -1981,6 +2292,8 @@ module.exports = {
     finishRoomRadioRecording,
     abortRoomRadioRecording,
     prepareCompatVod,
+    releaseCompatVod,
+    releaseCompatVodOwner,
     recoverInterruptedLiveRecordings,
     finalizeLiveRecordingsBeforeQuit,
     cleanupMediaTasks

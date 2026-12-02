@@ -619,7 +619,8 @@ export function createMediaCatalogFeature({
         const filterRaw = memberFilterInput ? memberFilterInput.value.trim().toLowerCase() : '';
         const typeFilter = typeFilterSelect ? typeFilterSelect.value : "0";
         if (!filterRaw && typeFilter === "0") return list;
-        const keywords = filterRaw.split(/\s+/);
+        const keywords = filterRaw ? filterRaw.split(/\s+/) : [];
+        const memberSearchNames = new Map();
         return list.filter(item => {
             if (typeFilter !== "0") {
                 const isRadio = (item.liveType === 2);
@@ -633,11 +634,15 @@ export function createMediaCatalogFeature({
                     if (!isRadio) return false;
                 }
             }
+            if (!keywords.length) return true;
             const u = item.userInfo || {};
             const name = String(u.nickname || item.nickname || '').toLowerCase();
             const title = String(item.title || item.liveTitle || '').toLowerCase();
             const userId = String(u.userId || u.id || item.userId || item.id || '');
-            const memberNames = getMemberNamesById(userId).map(v => String(v).toLowerCase()).join(' ');
+            if (!memberSearchNames.has(userId)) {
+                memberSearchNames.set(userId, getMemberNamesById(userId).map(v => String(v).toLowerCase()).join(' '));
+            }
+            const memberNames = memberSearchNames.get(userId);
             const rawTime = item.startTime || item.ctime;
             const dateSearchTerms = buildVodDateSearchTerms(rawTime).map(v => v.toLowerCase()).join(' ');
             const searchableText = [name, memberNames, title, userId, dateSearchTerms].filter(Boolean).join(' ');

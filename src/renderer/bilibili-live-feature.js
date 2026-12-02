@@ -20,6 +20,7 @@
         let bilibiliArt = null;
         let bilibiliFlvPlayer = null;
         let bilibiliLiveStatusTimer = null;
+        let bilibiliVisibilityBound = false;
         let bilibiliLiveStatusMap = {};
         let bilibiliCurrentRoomId = '';
         let bilibiliCurrentOpenLiveInfo = null;
@@ -197,8 +198,8 @@
                     })
                     .catch(err => {
                         console.warn('加载 B站直播配置失败，使用默认房间:', err);
-                        bilibiliLiveConfigPromise = Promise.resolve(normalizeBilibiliLiveConfig(DEFAULT_BILIBILI_LIVE_CONFIG));
-                        return bilibiliLiveConfigPromise;
+                        bilibiliLiveConfigPromise = null;
+                        return normalizeBilibiliLiveConfig(DEFAULT_BILIBILI_LIVE_CONFIG);
                     });
             }
 
@@ -497,10 +498,18 @@
             if (bilibiliLiveStatusTimer) {
                 clearInterval(bilibiliLiveStatusTimer);
             }
+            if (!bilibiliVisibilityBound && typeof document !== 'undefined') {
+                bilibiliVisibilityBound = true;
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden && bilibiliLiveStatusTimer && getCurrentViewName() === 'bilibili-live') {
+                        loadBilibiliLiveStatuses();
+                    }
+                });
+            }
 
             loadBilibiliLiveStatuses();
             bilibiliLiveStatusTimer = setInterval(() => {
-                if (getCurrentViewName() === 'bilibili-live') {
+                if (getCurrentViewName() === 'bilibili-live' && !(typeof document !== 'undefined' && document.hidden)) {
                     loadBilibiliLiveStatuses();
                 }
             }, 60000);

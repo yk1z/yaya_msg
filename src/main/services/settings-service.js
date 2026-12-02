@@ -1,10 +1,18 @@
 const fs = require('fs');
 const path = require('path');
-const { ensureStoragePaths } = require('../../common/storage-paths');
+const { ensureStoragePaths, getStoragePaths = ensureStoragePaths } = require('../../common/storage-paths');
 const { normalizeCustomSenderProfile } = require('../../common/sender-profile');
 const authChangeListeners = new Set();
 const AUTH_KEYS = ['p48Token', 'p48ClientProfile', 'p48ClientDeviceId'];
 const SAVED_ACCOUNTS_KEY = 'p48SavedAccounts';
+const SETTING_RECHECK_MS = 1000;
+let cachedSettingsEntry = null;
+let runtimeCacheEntry = null;
+
+function cloneSettingsSnapshot(value) {
+    if (typeof structuredClone === 'function') return structuredClone(value);
+    return JSON.parse(JSON.stringify(value));
+}
 
 function readJsonFileSafe(filePath, fallbackValue) {
     try {
@@ -20,11 +28,20 @@ function readJsonFileSafe(filePath, fallbackValue) {
 
 function writeJsonFileSafe(filePath, value) {
     const targetDir = path.dirname(filePath);
-    const tempFilePath = `${filePath}.tmp`;
+    const pid = typeof process !== 'undefined' && process?.pid ? process.pid : 0;
+    const tempFilePath = `${filePath}.${pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}.tmp`;
 
     fs.mkdirSync(targetDir, { recursive: true });
-    fs.writeFileSync(tempFilePath, JSON.stringify(value, null, 2), 'utf8');
-    fs.renameSync(tempFilePath, filePath);
+    try {
+        fs.writeFileSync(tempFilePath, JSON.stringify(value, null, 2), 'utf8');
+        fs.renameSync(tempFilePath, filePath);
+    } catch (error) {
+        try {
+            if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+        } catch (_) {
+        }
+        throw error;
+    }
 }
 
 function normalizeSettings(rawSettings) {
@@ -99,18 +116,66 @@ function normalizeSettings(rawSettings) {
     return safeSettings;
 }
 
+function getSettingsData(allowRecent = false) {
+    const filePath = getStoragePaths().settingsFile;
+    const checkedAt = Date.now();
+    const elapsed = checkedAt - (cachedSettingsEntry?.checkedAt ?? -Infinity);
+    if (allowRecent && cachedSettingsEntry?.filePath === filePath && elapsed >= 0 && elapsed < SETTING_RECHECK_MS) {
+        return cachedSettingsEntry.data;
+    }
+
+    try {
+        const stat = fs.statSync(filePath);
+        if (cachedSettingsEntry && cachedSettingsEntry.exists && cachedSettingsEntry.filePath === filePath
+            && cachedSettingsEntry.mtimeMs === stat.mtimeMs && cachedSettingsEntry.size === stat.size) {
+            cachedSettingsEntry.checkedAt = checkedAt;
+            return cachedSettingsEntry.data;
+        }
+        const parsed = normalizeSettings(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+        cachedSettingsEntry = { filePath, exists: true, mtimeMs: stat.mtimeMs, size: stat.size, checkedAt, data: parsed };
+        return parsed;
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            cachedSettingsEntry = { filePath, exists: false, checkedAt, data: {} };
+            return cachedSettingsEntry.data;
+        }
+        cachedSettingsEntry = null;
+        return normalizeSettings(readJsonFileSafe(filePath, {}));
+    }
+}
+
 function readSettings() {
-    return normalizeSettings(readJsonFileSafe(ensureStoragePaths().settingsFile, {}));
+    return cloneSettingsSnapshot(getSettingsData());
 }
 
 function writeSettings(nextSettings) {
+    const filePath = ensureStoragePaths().settingsFile;
     const normalized = normalizeSettings(nextSettings);
-    const previous = authChangeListeners.size ? readSettings() : null;
-    writeJsonFileSafe(ensureStoragePaths().settingsFile, normalized);
+    const previous = authChangeListeners.size ? getSettingsData() : null;
+    writeJsonFileSafe(filePath, normalized);
+    try {
+        const stat = fs.statSync(filePath);
+        cachedSettingsEntry = {
+            filePath, exists: true, mtimeMs: stat.mtimeMs, size: stat.size, checkedAt: Date.now(),
+            data: cloneSettingsSnapshot(normalized)
+        };
+    } catch (error) {
+        cachedSettingsEntry = null;
+    }
     if (previous && AUTH_KEYS.some(key => previous[key] !== normalized[key])) {
         for (const listener of authChangeListeners) listener();
     }
     return normalized;
+}
+
+function getOrCreateClientDeviceId(settings = readSettings()) {
+    const existing = settings.p48ClientDeviceId;
+    if (typeof existing === 'string' && /^[a-f0-9]{16}$/.test(existing)) {
+        return existing;
+    }
+    const generated = require('crypto').randomBytes(8).toString('hex');
+    setSettingValue('p48ClientDeviceId', generated);
+    return generated;
 }
 
 function onAuthChange(listener) {
@@ -127,9 +192,10 @@ function updateSettings(updater) {
 }
 
 function getSettingValue(key) {
-    const settings = readSettings();
-    if (Object.prototype.hasOwnProperty.call(settings, key)) {
-        return { found: true, value: settings[key] };
+    const settings = getSettingsData(true);
+    if (Object.hasOwn(settings, key)) {
+        const value = settings[key];
+        return { found: true, value: value !== null && typeof value === 'object' ? cloneSettingsSnapshot(value) : value };
     }
 
     return { found: false };
@@ -151,7 +217,7 @@ function removeSettingValue(key) {
 }
 
 function getToken() {
-    return readSettings().p48Token || '';
+    return getSettingsData(true).p48Token || '';
 }
 
 function setToken(token) {
@@ -176,7 +242,7 @@ function clearToken() {
 }
 
 function getCustomSenderProfile() {
-    return normalizeCustomSenderProfile(readSettings().customSenderProfile);
+    return normalizeCustomSenderProfile(getSettingsData(true).customSenderProfile);
 }
 
 function savedPocketAccounts(settings = readSettings()) {
@@ -236,10 +302,52 @@ function forgetPocketAccount(userId) {
     });
 }
 
+function readRuntimeCache() {
+    const filePath = getStoragePaths().runtimeCacheFile;
+    if (runtimeCacheEntry?.filePath !== filePath) {
+        const stored = readJsonFileSafe(filePath, {});
+        const data = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+        runtimeCacheEntry = { filePath, data };
+    }
+    return runtimeCacheEntry;
+}
+
+function getRuntimeCacheValue(key) {
+    const { data } = readRuntimeCache();
+    return Object.hasOwn(data, key) ? { found: true, value: data[key] } : { found: false };
+}
+
+function writeRuntimeCache(cache, next) {
+    writeJsonFileSafe(cache.filePath, next);
+    cache.data = next;
+}
+
+function setRuntimeCacheValues(values) {
+    const cache = readRuntimeCache();
+    writeRuntimeCache(cache, { ...cache.data, ...values });
+}
+
+function updateRuntimeCache(key, value, remove = false) {
+    const cache = readRuntimeCache();
+    if (remove && !Object.hasOwn(cache.data, key)) return;
+    const next = remove ? { ...cache.data } : { ...cache.data, [key]: value };
+    if (remove) delete next[key];
+    writeRuntimeCache(cache, next);
+    return value;
+}
+
 function handleSyncRequest(request = {}) {
     const { action, payload = {} } = request;
 
     switch (action) {
+        case 'cache-read':
+            return readRuntimeCache().data;
+        case 'cache-get':
+            return getRuntimeCacheValue(payload.key);
+        case 'cache-set':
+            return updateRuntimeCache(payload.key, payload.value);
+        case 'cache-remove':
+            return updateRuntimeCache(payload.key, undefined, true);
         case 'read':
             return readSettings();
         case 'get':
@@ -275,8 +383,11 @@ module.exports = {
     writeSettings,
     updateSettings,
     getSettingValue,
+    getRuntimeCacheValue,
+    setRuntimeCacheValues,
     setSettingValue,
     removeSettingValue,
+    getOrCreateClientDeviceId,
     getToken,
     getCustomSenderProfile,
     setToken,

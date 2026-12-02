@@ -6,6 +6,7 @@ const zlib = require('node:zlib');
 const { createNimClientIdentity } = require('./nim-client-identity');
 
 const DEFAULT_LBS_URL = 'https://lbs.netease.im/lbs/chat.jsp';
+const MAX_RECEIVE_BUFFER_BYTES = 16 * 1024 * 1024;
 const RSA_KEY_VERSION = 0;
 const RSA_PUBLIC_KEY = crypto.createPublicKey({
     key: Buffer.from(
@@ -172,7 +173,10 @@ function decodePacket(raw, options = {}) {
     if (tag & 1) {
         if (body.length < 4) throw new Error('聊天室压缩数据不完整');
         const expectedLength = body.readInt32LE(0);
-        body = zlib.inflateSync(body.subarray(4));
+        if (expectedLength < 0 || expectedLength > MAX_RECEIVE_BUFFER_BYTES) {
+            throw new Error('聊天室压缩数据长度超限');
+        }
+        body = zlib.inflateSync(body.subarray(4), { maxOutputLength: MAX_RECEIVE_BUFFER_BYTES });
         if (body.length !== expectedLength) throw new Error('聊天室压缩数据长度不一致');
     }
     return { serviceId, commandId, serial, resultCode, body };
@@ -187,24 +191,35 @@ function decodeEmbeddedPacket(raw) {
 class Rc4Stream {
     constructor(key) {
         if (!key?.length) throw new Error('聊天室加密密钥无效');
-        this.state = Uint8Array.from({ length: 256 }, (_, index) => index);
+        const s = Uint8Array.from({ length: 256 }, (_, index) => index);
+        this.state = s;
         this.x = 0;
         this.y = 0;
         let cursor = 0;
         for (let index = 0; index < 256; index += 1) {
-            cursor = (cursor + this.state[index] + key[index % key.length]) & 0xff;
-            [this.state[index], this.state[cursor]] = [this.state[cursor], this.state[index]];
+            cursor = (cursor + s[index] + key[index % key.length]) & 0xff;
+            const tmp = s[index];
+            s[index] = s[cursor];
+            s[cursor] = tmp;
         }
     }
 
     apply(input) {
+        const s = this.state;
+        let x = this.x;
+        let y = this.y;
         const output = Buffer.allocUnsafe(input.length);
         for (let index = 0; index < input.length; index += 1) {
-            this.x = (this.x + 1) & 0xff;
-            this.y = (this.y + this.state[this.x]) & 0xff;
-            [this.state[this.x], this.state[this.y]] = [this.state[this.y], this.state[this.x]];
-            output[index] = input[index] ^ this.state[(this.state[this.x] + this.state[this.y]) & 0xff];
+            x = (x + 1) & 0xff;
+            const sx = s[x];
+            y = (y + sx) & 0xff;
+            const sy = s[y];
+            s[x] = sy;
+            s[y] = sx;
+            output[index] = input[index] ^ s[(sx + sy) & 0xff];
         }
+        this.x = x;
+        this.y = y;
         return output;
     }
 }
@@ -293,6 +308,39 @@ function parseTcpAddress(value) {
     return { host, port };
 }
 
+function parseTcpAddressList(values) {
+    const addresses = [];
+    const seen = new Set();
+    for (const item of Array.isArray(values) ? values : []) {
+        try {
+            const parsed = parseTcpAddress(item);
+            const key = `${parsed.host}:${parsed.port}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            addresses.push(parsed);
+        } catch {
+        }
+    }
+    if (!addresses.length) throw new Error('云信没有返回有效的聊天室 TCP 地址');
+    return addresses;
+}
+
+function selectFailoverCandidates(addresses, startIndex = 0, maxAttempts = 3) {
+    if (!addresses.length) return [];
+    const offset = ((startIndex % addresses.length) + addresses.length) % addresses.length;
+    const count = Math.min(maxAttempts, addresses.length);
+    const result = [];
+    for (let i = 0; i < count; i += 1) {
+        result.push(addresses[(offset + i) % addresses.length]);
+    }
+    return result;
+}
+
+function isRetryableConnectError(error) {
+    if (!error) return true;
+    return !(typeof error.code === 'number' && error.code >= 300 && error.code < 500);
+}
+
 class NimCommonlinkChatroomClient {
     constructor(options = {}) {
         this.appKey = String(options.appKey || '').trim();
@@ -312,6 +360,8 @@ class NimCommonlinkChatroomClient {
         this.connected = false;
         this.serial = 1;
         this.reconnectAttempt = 0;
+        this.nodeRotation = 0;
+        this.addressAbortController = null;
         this.seenMessageIds = new Set();
         this.pendingRequests = new Map();
         this.pendingRoomInfoRequests = new Map();
@@ -330,9 +380,13 @@ class NimCommonlinkChatroomClient {
     disconnect() {
         this.stopped = true;
         this.connected = false;
+        this.addressAbortController?.abort();
+        this.addressAbortController = null;
         clearInterval(this.heartbeatTimer);
         clearTimeout(this.reconnectTimer);
-        this.socket?.destroy();
+        const activeSocket = this.socket;
+        this.socket = null;
+        activeSocket?.destroy();
         this.#rejectPendingRequests(new Error('直播聊天室连接已关闭'));
     }
 
@@ -460,7 +514,7 @@ class NimCommonlinkChatroomClient {
         });
     }
 
-    async #requestAddress() {
+    async #requestAddresses() {
         const url = new URL(this.lbsUrl);
         url.search = new URLSearchParams({
             k: this.appKey,
@@ -471,11 +525,23 @@ class NimCommonlinkChatroomClient {
             dt: '0',
             nt: '2'
         }).toString();
-        const response = await this.fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
-        this.#diagnostic('address-response', { status: response.status, roomId: this.roomId });
-        if (!response.ok) throw new Error(`获取聊天室地址失败：HTTP ${response.status}`);
-        const result = await response.json();
-        return parseTcpAddress(Array.isArray(result?.link) ? result.link[0] : '');
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller && typeof setTimeout === 'function'
+            ? setTimeout(() => controller.abort(), 15_000)
+            : null;
+        timer?.unref?.();
+        if (controller) this.addressAbortController = controller;
+        try {
+            const signal = controller ? controller.signal : AbortSignal.timeout(15_000);
+            const response = await this.fetchImpl(url, { signal });
+            this.#diagnostic('address-response', { status: response.status, roomId: this.roomId });
+            if (!response.ok) throw new Error(`获取聊天室地址失败：HTTP ${response.status}`);
+            const result = await response.json();
+            return parseTcpAddressList(result?.link);
+        } finally {
+            if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+            if (controller && this.addressAbortController === controller) this.addressAbortController = null;
+        }
     }
 
     #nextSerial() {
@@ -515,7 +581,32 @@ class NimCommonlinkChatroomClient {
     }
 
     async #openConnection() {
-        const address = await this.#requestAddress();
+        const addresses = await this.#requestAddresses();
+        if (this.stopped) throw new Error('直播聊天室连接已关闭');
+        const candidates = selectFailoverCandidates(addresses, this.nodeRotation, 3);
+        for (let index = 0; index < candidates.length; index += 1) {
+            if (this.stopped) throw new Error('直播聊天室连接已关闭');
+            const address = candidates[index];
+            const timeoutMs = index < candidates.length - 1 ? 10_000 : 20_000;
+            try {
+                await this.#connectToAddress(address, timeoutMs);
+                return;
+            } catch (error) {
+                if (this.stopped || index >= candidates.length - 1 || !isRetryableConnectError(error)) {
+                    throw error;
+                }
+                this.#diagnostic('connect-failover', {
+                    address,
+                    nextAddress: candidates[index + 1],
+                    roomId: this.roomId,
+                    error
+                });
+            }
+        }
+    }
+
+    async #connectToAddress(address, timeoutMs) {
+        if (this.stopped) throw new Error('直播聊天室连接已关闭');
         this.#diagnostic('connect-start', { address, roomId: this.roomId });
         const encryptionKey = crypto.randomBytes(16);
         const enterPacket = this.#makeEnterPacket(this.identity.deviceId);
@@ -525,6 +616,10 @@ class NimCommonlinkChatroomClient {
         this.receiveBuffer = Buffer.alloc(0);
 
         await new Promise((resolve, reject) => {
+            if (this.stopped) {
+                reject(new Error('直播聊天室连接已关闭'));
+                return;
+            }
             let enterSent = false;
             let settled = false;
             const settleError = (error) => {
@@ -532,30 +627,48 @@ class NimCommonlinkChatroomClient {
                 settled = true;
                 reject(error);
             };
+            const socket = net.createConnection(address);
+            this.socket = socket;
             const connectTimer = setTimeout(() => {
                 const error = new Error('连接直播聊天室超时');
+                error.code = 'ETIMEDOUT';
                 settleError(error);
-                this.socket?.destroy();
-            }, 20_000);
+                socket.destroy();
+            }, timeoutMs);
             connectTimer.unref?.();
 
-            this.socket = net.createConnection(address);
-            this.socket.setKeepAlive(true, 15_000);
-            this.socket.setTimeout(45_000, () => {
+            socket.setKeepAlive(true, 15_000);
+            socket.setTimeout(45_000, () => {
                 this.#reportError(new Error('直播聊天室心跳超时'));
-                this.socket?.destroy();
+                socket.destroy();
             });
-            this.socket.on('connect', () => { this.#diagnostic('tcp-connected', { address, roomId: this.roomId }); this.socket.write(handshake); });
-            this.socket.on('data', chunk => {
+            socket.on('connect', () => {
+                if (this.stopped || this.socket !== socket) {
+                    socket.destroy();
+                    settleError(new Error('直播聊天室连接已关闭'));
+                    return;
+                }
+                this.#diagnostic('tcp-connected', { address, roomId: this.roomId });
+                socket.write(handshake);
+            });
+            socket.on('data', chunk => {
+                if (this.socket !== socket) return;
                 try {
                     this.receiveBuffer = Buffer.concat([this.receiveBuffer, this.decryptor.apply(chunk)]);
+                    if (this.receiveBuffer.length > MAX_RECEIVE_BUFFER_BYTES) throw new Error('聊天室接收缓冲区超限');
                     while (this.receiveBuffer.length) {
                         const length = readVarint(this.receiveBuffer);
-                        if (!length) break;
+                        if (!length) {
+                            if (this.receiveBuffer.length >= 5) throw new Error('聊天室数据包长度无效');
+                            break;
+                        }
                         const packetLength = length.size + length.value;
+                        if (packetLength > MAX_RECEIVE_BUFFER_BYTES) throw new Error('聊天室数据包过大');
                         if (this.receiveBuffer.length < packetLength) break;
                         const raw = this.receiveBuffer.subarray(0, packetLength);
-                        this.receiveBuffer = this.receiveBuffer.subarray(packetLength);
+                        this.receiveBuffer = packetLength >= this.receiveBuffer.length
+                            ? Buffer.alloc(0)
+                            : this.receiveBuffer.subarray(packetLength);
                         let response = decodePacket(raw);
 
                         if (response.serviceId === 4
@@ -570,18 +683,27 @@ class NimCommonlinkChatroomClient {
                             serial: response.serial, resultCode: response.resultCode, bodyBytes: response.body.length });
                         if (response.serviceId === 1 && response.commandId === 1) {
                             if (response.resultCode !== 200) {
-                                throw new Error(`聊天室握手失败：${response.resultCode}`);
+                                const error = new Error(`聊天室握手失败：${response.resultCode}`);
+                                error.code = response.resultCode;
+                                throw error;
                             }
                             if (!enterSent) {
                                 enterSent = true;
-                                this.socket.write(this.encryptor.apply(enterPacket));
+                                socket.write(this.encryptor.apply(enterPacket));
                             }
                             continue;
                         }
 
                         if (response.serviceId === 13 && response.commandId === 2) {
                             if (response.resultCode !== 200) {
-                                throw new Error(`进入直播聊天室失败：${response.resultCode}`);
+                                const error = new Error(`进入直播聊天室失败：${response.resultCode}`);
+                                error.code = response.resultCode;
+                                throw error;
+                            }
+                            if (this.stopped) {
+                                socket.destroy();
+                                settleError(new Error('直播聊天室连接已关闭'));
+                                continue;
                             }
                             if (!settled) {
                                 settled = true;
@@ -619,21 +741,26 @@ class NimCommonlinkChatroomClient {
                 } catch (error) {
                     this.#reportError(error);
                     settleError(error);
-                    this.socket?.destroy();
+                    socket.destroy();
                 }
             });
-            this.socket.on('error', error => {
+            socket.on('error', error => {
                 this.#diagnostic('socket-error', { error });
                 this.#reportError(error);
                 settleError(error);
             });
-            this.socket.on('close', () => {
+            socket.on('close', () => {
                 clearTimeout(connectTimer);
+                if (this.socket !== socket) {
+                    if (!settled) settleError(new Error('直播聊天室连接已关闭'));
+                    return;
+                }
+                this.socket = null;
                 clearInterval(this.heartbeatTimer);
                 this.#rejectPendingRequests(new Error('发送弹幕时聊天室连接已断开'));
                 const wasConnected = this.connected;
                 this.connected = false;
-                this.#diagnostic('socket-closed', { wasConnected, bytesRead: this.socket?.bytesRead, bytesWritten: this.socket?.bytesWritten });
+                this.#diagnostic('socket-closed', { wasConnected, bytesRead: socket.bytesRead, bytesWritten: socket.bytesWritten });
                 if (!settled) settleError(new Error('直播聊天室连接已关闭'));
                 if (wasConnected && !this.stopped) {
                     this.onDisconnected?.();
@@ -734,6 +861,7 @@ class NimCommonlinkChatroomClient {
 
     #scheduleReconnect() {
         clearTimeout(this.reconnectTimer);
+        this.nodeRotation += 1;
         const delay = Math.min(30_000, 1000 * (2 ** Math.min(this.reconnectAttempt, 5)));
         this.reconnectAttempt += 1;
         this.onReconnecting?.({ attempt: this.reconnectAttempt, delay });

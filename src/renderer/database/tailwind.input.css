@@ -1,7 +1,7 @@
 @import "tailwindcss" source(none);
 @source "./app.jsx";
 @source "./index.html";
-@custom-variant dark (&:is(.dark, .dark *));
+@custom-variant dark (&:is(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 @layer base {
     :root {

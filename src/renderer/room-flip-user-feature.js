@@ -4,7 +4,7 @@
         const queue = [];
         let active = 0;
         let cacheToken = '';
-        let observer;
+        const observers = new WeakMap();
 
         function pump() {
             while (active < 3 && queue.length) {
@@ -81,25 +81,44 @@
             slot.appendChild(button);
         }
 
-        function observe(container) {
+        const unresolvedSelector = '.room-flip-question-user-slot:not([data-flip-user-state])';
+
+        function reset(container) {
+            observers.get(container)?.disconnect();
+            observers.delete(container);
+        }
+
+        function unobserve(container, node) {
+            const observer = observers.get(container);
+            if (observer) node.querySelectorAll(unresolvedSelector).forEach(slot => observer.unobserve(slot));
+        }
+
+        function observe(container, addedRows) {
             if (!container) return;
-            observer?.disconnect();
-            const slots = container.querySelectorAll('.room-flip-question-user-slot:not([data-flip-user-state])');
+            if (!addedRows) reset(container);
+            const slots = addedRows
+                ? addedRows.flatMap(row => [...row.querySelectorAll(unresolvedSelector)])
+                : [...container.querySelectorAll(unresolvedSelector)];
+            if (!slots.length) return;
             if (typeof root.IntersectionObserver !== 'function') {
                 slots.forEach(slot => { void hydrate(slot); });
                 return;
             }
-            observer = new root.IntersectionObserver(entries => {
-                for (const entry of entries) {
-                    if (!entry.isIntersecting) continue;
-                    observer.unobserve(entry.target);
-                    void hydrate(entry.target);
-                }
-            }, { root: container, rootMargin: '160px' });
+            let observer = observers.get(container);
+            if (!observer) {
+                observer = new root.IntersectionObserver(entries => {
+                    for (const entry of entries) {
+                        if (!entry.isIntersecting) continue;
+                        observer.unobserve(entry.target);
+                        void hydrate(entry.target);
+                    }
+                }, { root: container, rootMargin: '160px' });
+                observers.set(container, observer);
+            }
             slots.forEach(slot => observer.observe(slot));
         }
 
-        return { observe };
+        return { observe, reset, unobserve };
     }
 
     if (typeof module === 'object' && module.exports) module.exports = { createRoomFlipUserFeature };

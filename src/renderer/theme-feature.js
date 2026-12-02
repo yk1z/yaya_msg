@@ -31,15 +31,17 @@
             document.body.style.backgroundImage = '';
         }
 
-        function initTheme() {
-            const savedTheme = readThemeSetting();
-            const settingsApi = window.desktop && window.desktop.appSettings ? window.desktop.appSettings : null;
-            document.documentElement.setAttribute('data-theme', savedTheme);
+        function applyTheme(theme) {
+            document.documentElement.setAttribute('data-theme', theme);
             if (typeof window.__applyYayaThemeBootStyle === 'function') {
-                window.__applyYayaThemeBootStyle(savedTheme);
+                window.__applyYayaThemeBootStyle(theme);
             }
-            updateThemeBtn(savedTheme);
+            updateThemeBtn(theme);
+        }
 
+        function initTheme() {
+            applyTheme(readThemeSetting());
+            const settingsApi = window.desktop && window.desktop.appSettings ? window.desktop.appSettings : null;
             const savedBg = settingsApi && typeof settingsApi.getBackgroundUrlSync === 'function'
                 ? settingsApi.getBackgroundUrlSync()
                 : localStorage.getItem('custom_bg_data');
@@ -49,13 +51,16 @@
         function toggleTheme() {
             const current = document.documentElement.getAttribute('data-theme');
             const next = current === 'dark' ? 'light' : 'dark';
-            document.documentElement.setAttribute('data-theme', next);
             writeThemeSetting(next);
             window.YayaWebTheme?.write(next);
-            if (typeof window.__applyYayaThemeBootStyle === 'function') {
-                window.__applyYayaThemeBootStyle(next);
-            }
-            updateThemeBtn(next);
+            applyTheme(next);
+        }
+
+        if (window.desktop && window.desktop.platform !== 'web') {
+            window.desktop.ipcRenderer?.on('desktop-theme-changed', (_event, theme) => {
+                if (theme === 'dark' || theme === 'light') applyTheme(theme);
+            });
+            if (window.desktop.isRoomWindow) applyTheme(readThemeSetting());
         }
 
         function updateThemeBtn(theme) {

@@ -16,12 +16,24 @@ export function createMemberDynamicFeature(deps) {
         openImageModal
     } = deps;
 
-    let currentDynamicNextTime = 0;
-    let isFetchingDynamic = false;
+    let dynamicQuery = null;
+    let openRevision = 0;
+    let memberSearchValue = '';
+    const DYNAMIC_PAGINATION_MARGIN = '0px 0px 240px 0px';
+    const DYNAMIC_RETRY_DELAY_MS = 2000;
     const dynamicCommentStateMap = new Map();
+    const DYNAMIC_POST_STATS_CACHE_LIMIT = 500;
     const dynamicPostStatsCache = new Map();
     const dynamicPostStatsRequests = new Map();
     let dynamicPostStatsObserver = null;
+
+    function setDynamicPostStatsCache(key, value) {
+        dynamicPostStatsCache.delete(key);
+        dynamicPostStatsCache.set(key, value);
+        while (dynamicPostStatsCache.size > DYNAMIC_POST_STATS_CACHE_LIMIT) {
+            dynamicPostStatsCache.delete(dynamicPostStatsCache.keys().next().value);
+        }
+    }
 
     function stripHtml(value) {
         const html = String(value || '').replace(/<br\s*\/?>/gi, '\n');
@@ -278,7 +290,7 @@ export function createMemberDynamicFeature(deps) {
                 throw new Error(getResultMessage(result));
             }
             const stats = getDynamicPostStatsFromContent(result.content);
-            dynamicPostStatsCache.set(normalizedPostId, stats);
+            setDynamicPostStatsCache(normalizedPostId, stats);
             return stats;
         })().finally(() => {
             dynamicPostStatsRequests.delete(normalizedPostId);
@@ -288,8 +300,9 @@ export function createMemberDynamicFeature(deps) {
     }
 
     function hydrateDynamicPostStats(card) {
+        const query = dynamicQuery;
         const postId = String(card?.dataset?.memberDynamicPostId || '').trim();
-        if (!postId) return;
+        if (!postId || !isCurrentDynamicQuery(query) || card.isConnected === false) return;
         const cached = dynamicPostStatsCache.get(postId);
         if (cached) {
             updateDynamicPostStats(postId, cached);
@@ -297,7 +310,7 @@ export function createMemberDynamicFeature(deps) {
         }
         loadDynamicPostStats(postId)
             .then(stats => {
-                if (stats) updateDynamicPostStats(postId, stats);
+                if (stats && isCurrentDynamicQuery(query)) updateDynamicPostStats(postId, stats);
             })
             .catch(error => console.warn('[成员动态] 获取统计数据失败:', postId, error));
     }
@@ -441,8 +454,9 @@ export function createMemberDynamicFeature(deps) {
     }
 
     async function loadMemberDynamicComments(postId, options = {}) {
+        const query = dynamicQuery;
         const normalizedPostId = String(postId || '').trim();
-        if (!normalizedPostId) return;
+        if (!normalizedPostId || !isCurrentDynamicQuery(query)) return;
         const token = getAppToken ? getAppToken() : '';
         if (!token) {
             showToast('请先在“账号设置”中登录');
@@ -472,6 +486,7 @@ export function createMemberDynamicFeature(deps) {
                 resourceId: normalizedPostId,
                 next: reset ? 0 : state.next
             });
+            if (!isCurrentDynamicQuery(query)) return;
             if (!result?.success || !result.content) {
                 throw new Error(getResultMessage(result));
             }
@@ -499,6 +514,7 @@ export function createMemberDynamicFeature(deps) {
             updateDynamicCommentCount(normalizedPostId, state.commentNum);
             renderMemberDynamicComments(normalizedPostId, state);
         } catch (error) {
+            if (!isCurrentDynamicQuery(query)) return;
             state.loading = false;
             dynamicCommentStateMap.set(normalizedPostId, state);
             renderMemberDynamicComments(normalizedPostId, state);
@@ -523,6 +539,8 @@ export function createMemberDynamicFeature(deps) {
     }
 
     async function sendMemberDynamicComment(postId) {
+        const query = dynamicQuery;
+        if (!isCurrentDynamicQuery(query)) return;
         const normalizedPostId = String(postId || '').trim();
         const input = document.getElementById(`member-dynamic-comment-input-${normalizedPostId}`);
         const button = document.getElementById(`member-dynamic-comment-send-${normalizedPostId}`);
@@ -550,6 +568,7 @@ export function createMemberDynamicFeature(deps) {
                 resourceId: normalizedPostId,
                 commentMsg
             });
+            if (!isCurrentDynamicQuery(query)) return;
             if (!result?.success || !result.content) {
                 throw new Error(getResultMessage(result));
             }
@@ -585,11 +604,11 @@ export function createMemberDynamicFeature(deps) {
             } else {
                 await loadMemberDynamicComments(normalizedPostId, { reset: true });
             }
-            showToast('评论已发送');
+            if (isCurrentDynamicQuery(query)) showToast('评论已发送');
         } catch (error) {
-            showToast(error.message || '发送评论失败');
+            if (isCurrentDynamicQuery(query)) showToast(error.message || '发送评论失败');
         } finally {
-            const nextButton = document.getElementById(`member-dynamic-comment-send-${normalizedPostId}`);
+            const nextButton = isCurrentDynamicQuery(query) && document.getElementById(`member-dynamic-comment-send-${normalizedPostId}`);
             if (nextButton) {
                 nextButton.disabled = false;
                 nextButton.textContent = window.YayaRendererUtils.t('发送');
@@ -598,11 +617,12 @@ export function createMemberDynamicFeature(deps) {
     }
 
     async function deleteMemberDynamicComment(postId, commentId) {
+        const query = dynamicQuery;
         const normalizedPostId = String(postId || '').trim();
         const normalizedCommentId = String(commentId || '').trim();
-        if (!normalizedPostId || !normalizedCommentId) return;
+        if (!normalizedPostId || !normalizedCommentId || !isCurrentDynamicQuery(query)) return;
         const confirmed = await confirmMemberDynamicAction('确定要删除这条评论吗？');
-        if (!confirmed) return;
+        if (!confirmed || !isCurrentDynamicQuery(query)) return;
 
         const token = getAppToken ? getAppToken() : '';
         if (!token) {
@@ -616,6 +636,7 @@ export function createMemberDynamicFeature(deps) {
                 pa,
                 resourceId: normalizedCommentId
             });
+            if (!isCurrentDynamicQuery(query)) return;
             if (!result?.success) {
                 throw new Error(getResultMessage(result));
             }
@@ -637,11 +658,18 @@ export function createMemberDynamicFeature(deps) {
             }
             showToast('评论已删除');
         } catch (error) {
-            showToast(error.message || '删除评论失败');
+            if (isCurrentDynamicQuery(query)) showToast(error.message || '删除评论失败');
         }
     }
 
     function handleMemberDynamicSearch(keyword) {
+        if (keyword !== memberSearchValue) {
+            memberSearchValue = String(keyword || '');
+            const idInput = document.getElementById('member-dynamic-member-id');
+            if (idInput) idInput.value = '';
+            openRevision += 1;
+            clearDynamicQuery();
+        }
         const resultBox = getResultBox();
         if (!resultBox) return;
         if (!keyword || !keyword.trim()) {
@@ -691,10 +719,13 @@ export function createMemberDynamicFeature(deps) {
     }
 
     function selectMemberDynamicMember(name, memberId) {
+        openRevision += 1;
+        if (dynamicQuery && String(memberId || '') !== dynamicQuery.ownerId) clearDynamicQuery();
         const input = document.getElementById('member-dynamic-member-input');
         const idInput = document.getElementById('member-dynamic-member-id');
         const resultBox = getResultBox();
-        if (input) input.value = name || '';
+        memberSearchValue = name || '';
+        if (input) input.value = memberSearchValue;
         if (idInput) idInput.value = memberId || '';
         if (resultBox) resultBox.style.display = 'none';
         if (memberId && typeof window.syncWebMemberDynamicRoute === 'function') {
@@ -705,6 +736,9 @@ export function createMemberDynamicFeature(deps) {
     async function openMemberDynamicById(memberId) {
         const normalizedMemberId = String(memberId || '').trim();
         if (!/^\d{1,32}$/.test(normalizedMemberId)) return false;
+        const revision = ++openRevision;
+        const token = getAppToken?.() || '';
+        const accountGeneration = window.getPocketAccountSessionGeneration?.();
 
         if (!getMemberDataLoaded() && typeof loadMemberData === 'function') {
             try {
@@ -714,6 +748,8 @@ export function createMemberDynamicFeature(deps) {
             }
         }
 
+        if (revision !== openRevision || token !== (getAppToken?.() || '')
+            || accountGeneration !== window.getPocketAccountSessionGeneration?.()) return false;
         const memberList = Array.isArray(getMemberData()) ? getMemberData() : [];
         const member = memberList.find(item => [
             item?.id,
@@ -723,14 +759,92 @@ export function createMemberDynamicFeature(deps) {
         ].some(value => String(value || '') === normalizedMemberId));
         const displayName = String(member?.ownerName || member?.name || '').trim();
         selectMemberDynamicMember(displayName, normalizedMemberId);
-        setTimeout(() => fetchMemberDynamic(), 0);
+        void fetchMemberDynamic();
         return true;
+    }
+
+    function restoreQueryButton(state) {
+        if (!state.queryButton) return;
+        state.queryButton.disabled = false;
+        state.queryButton.innerText = state.originalText;
+    }
+
+    function clearDynamicQuery() {
+        if (!dynamicQuery) return;
+        restoreQueryButton(dynamicQuery);
+        stopDynamicPagination(dynamicQuery);
+        dynamicQuery.container.replaceChildren();
+        dynamicQuery.container.className = '';
+        dynamicQuery = null;
+        dynamicCommentStateMap.clear();
+        dynamicPostStatsObserver?.disconnect();
+    }
+
+    function isCurrentDynamicQuery(state) {
+        return Boolean(state) && dynamicQuery === state && state.token === (getAppToken?.() || '')
+            && state.accountGeneration === window.getPocketAccountSessionGeneration?.();
+    }
+
+    function stopDynamicPagination(state) {
+        clearTimeout(state.retryTimer);
+        state.paginationObserver?.disconnect();
+        state.paginationMarker?.remove();
+        state.paginationVisible = false;
+    }
+
+    function isDynamicViewActive(state) {
+        if (!state || document.visibilityState === 'hidden' || state.container?.isConnected === false) return false;
+        const view = document.getElementById?.('view-member-dynamic');
+        if (!view) return true;
+        if (view.hidden) return false;
+        const display = typeof window?.getComputedStyle === 'function' ? window.getComputedStyle(view)?.display : '';
+        if (display === 'none') return false;
+        return view.style?.display !== 'none';
+    }
+
+    function loadVisibleDynamicPage(state) {
+        if (state?.nextTime && state.paginationVisible && isDynamicViewActive(state)) {
+            void loadDynamicPage(state);
+        }
+    }
+
+    function updateDynamicPagination(state) {
+        if (!state.nextTime) {
+            stopDynamicPagination(state);
+            return;
+        }
+        if (!state.paginationMarker) {
+            const marker = document.createElement('div');
+            marker.className = 'page-status';
+            marker.style.minHeight = '1px';
+            marker.style.textAlign = 'center';
+            marker.setAttribute('role', 'status');
+            state.paginationMarker = marker;
+            state.paginationObserver = new IntersectionObserver(entries => {
+                state.paginationVisible = entries.at(-1)?.isIntersecting === true;
+                clearTimeout(state.retryTimer);
+                loadVisibleDynamicPage(state);
+            }, {
+                root: document.getElementById('view-member-dynamic'),
+                rootMargin: DYNAMIC_PAGINATION_MARGIN
+            });
+        }
+
+        const { paginationObserver, paginationMarker } = state;
+        clearTimeout(state.retryTimer);
+        state.retryDelay = DYNAMIC_RETRY_DELAY_MS;
+        state.paginationVisible = false;
+        paginationObserver.disconnect();
+        paginationObserver.takeRecords();
+        paginationMarker.textContent = '';
+        state.container.appendChild(paginationMarker);
+        paginationObserver.observe(paginationMarker);
     }
 
     async function fetchMemberDynamic() {
         const container = document.getElementById('member-dynamic-result-container');
         const ownerId = getMemberOwnerIdFromInput();
-        const token = getAppToken ? getAppToken() : '';
+        const token = getAppToken?.() || '';
         if (!token) {
             showToast('请先在“账号设置”中登录');
             return;
@@ -739,72 +853,69 @@ export function createMemberDynamicFeature(deps) {
             showToast('请先搜索并选择成员');
             return;
         }
-        if (typeof window.syncWebMemberDynamicRoute === 'function') {
-            window.syncWebMemberDynamicRoute(ownerId);
-        }
-        if (!container || isFetchingDynamic) return;
+        if (!container || (dynamicQuery?.ownerId === ownerId && dynamicQuery.loading && isCurrentDynamicQuery(dynamicQuery))) return;
+        window.syncWebMemberDynamicRoute?.(ownerId);
+        openRevision += 1;
+        clearDynamicQuery();
 
-        isFetchingDynamic = true;
-        const button = document.getElementById('btn-member-dynamic-query');
-        const originalText = button?.innerText || '';
-        if (button) {
-            button.disabled = true;
-            button.innerText = window.YayaRendererUtils.t('加载中');
+        const queryButton = document.getElementById('btn-member-dynamic-query');
+        const state = {
+            container, ownerId, token, memberName: getMemberName(),
+            accountGeneration: window.getPocketAccountSessionGeneration?.(),
+            queryButton, originalText: queryButton?.innerText || '',
+            loading: false, nextTime: 0, cursors: new Set(), postIds: new Set(),
+            paginationObserver: null, paginationMarker: null, paginationVisible: false,
+            retryDelay: DYNAMIC_RETRY_DELAY_MS, retryTimer: null
+        };
+        dynamicQuery = state;
+        if (queryButton) {
+            queryButton.disabled = true;
+            queryButton.innerText = window.YayaRendererUtils.t('加载中');
         }
-        currentDynamicNextTime = 0;
-        dynamicCommentStateMap.clear();
-        if (dynamicPostStatsObserver) dynamicPostStatsObserver.disconnect();
-        container.className = '';
         container.innerHTML = '<div class="empty-state">正在读取成员动态...</div>';
+        await loadDynamicPage(state);
+    }
 
+    async function loadDynamicPage(state) {
+        if (!isCurrentDynamicQuery(state) || state.loading) return;
+        const { container, ownerId, token, nextTime: cursor } = state;
+        if (state.cursors.has(String(cursor))) return;
+        state.loading = true;
+        if (cursor) state.paginationMarker.textContent = window.YayaRendererUtils.t('加载中');
+        let loaded = false;
         try {
             const pa = typeof window.getPA === 'function' ? window.getPA() : null;
-            let hasRendered = false;
-            const seenCursors = new Set();
+            const result = await ipcRenderer.invoke('fetch-member-dynamic', { token, pa, ownerId, nextTime: cursor });
+            if (!isCurrentDynamicQuery(state)) return;
+            if (!result?.success || !result.content) throw new Error(getResultMessage(result));
+            const list = normalizeDynamicList(result.content);
+            if (!Array.isArray(list)) throw new Error('动态数据格式无效');
+            if (!cursor) container.replaceChildren();
+            if (list.length) renderDynamicItems(list, state);
+            else if (!cursor) container.innerHTML = '<div class="empty-state">该成员暂无动态</div>';
 
-            for (let page = 0; page < 100; page += 1) {
-                const cursor = currentDynamicNextTime || 0;
-                if (cursor && seenCursors.has(String(cursor))) break;
-                seenCursors.add(String(cursor));
-
-                const result = await ipcRenderer.invoke('fetch-member-dynamic', {
-                    token,
-                    pa,
-                    ownerId,
-                    nextTime: cursor
-                });
-
-                if (!result?.success || !result.content) {
-                    throw new Error(getResultMessage(result));
-                }
-
-                const list = normalizeDynamicList(result.content);
-                currentDynamicNextTime = result.content.nextTime || 0;
-
-                if (!hasRendered) {
-                    container.replaceChildren();
-                    container.className = 'member-weibo-list member-dynamic-list';
-                }
-
-                if (!list.length) break;
-
-                renderDynamicItems(list, container);
-                hasRendered = true;
-
-                if (!currentDynamicNextTime || String(currentDynamicNextTime) === String(cursor)) break;
-                await new Promise(resolve => setTimeout(resolve, 180));
-            }
-
-            if (!hasRendered) {
-                container.innerHTML = '<div class="empty-state">该成员暂无动态</div>';
-            }
+            state.cursors.add(String(cursor));
+            const rawNextTime = result.content.nextTime;
+            const nextTime = Number(rawNextTime) > 0 ? rawNextTime : 0;
+            state.nextTime = list.length && !state.cursors.has(String(nextTime)) ? nextTime : 0;
+            loaded = true;
         } catch (error) {
-            container.innerHTML = `<div class="placeholder-tip"><h3>发生错误</h3><p>${escapeHtml(error.message || error)}</p></div>`;
+            if (!isCurrentDynamicQuery(state)) return;
+            if (cursor) {
+                state.paginationMarker.textContent = window.YayaRendererUtils.t('加载失败');
+                clearTimeout(state.retryTimer);
+                state.retryTimer = setTimeout(() => loadVisibleDynamicPage(state), state.retryDelay);
+                state.retryDelay = Math.min(state.retryDelay * 2, 30000);
+            } else {
+                container.innerHTML = `<div class="placeholder-tip"><h3>发生错误</h3><p>${escapeHtml(error.message || error)}</p></div>`;
+            }
         } finally {
-            isFetchingDynamic = false;
-            if (button) {
-                button.disabled = false;
-                button.innerText = originalText;
+            state.loading = false;
+            if (isCurrentDynamicQuery(state)) {
+                restoreQueryButton(state);
+                if (loaded) updateDynamicPagination(state);
+            } else if (dynamicQuery === state) {
+                clearDynamicQuery();
             }
         }
     }
@@ -822,23 +933,29 @@ export function createMemberDynamicFeature(deps) {
         });
     }
 
-    function renderDynamicItems(list, container) {
+    function renderDynamicItems(list, { container, memberName, postIds }) {
         setupDynamicEventDelegation(container);
         container.className = 'member-weibo-list member-dynamic-list';
 
         const fragment = document.createDocumentFragment();
-        list.forEach(item => fragment.appendChild(buildDynamicCard(item)));
+        for (const item of list) {
+            const card = buildDynamicCard(item, memberName);
+            const postId = card.dataset.memberDynamicPostId;
+            if (postId && postIds.has(postId)) continue;
+            if (postId) postIds.add(postId);
+            fragment.appendChild(card);
+        }
         container.appendChild(fragment);
         observeDynamicPostStats(container);
     }
 
-    function buildDynamicCard(item) {
+    function buildDynamicCard(item, memberName) {
         const ext = parseExtInfo(item);
         const { postId, viewCount, likeCount, commentCount } = getDynamicPostMeta(item, ext);
         const images = Array.isArray(ext.coverUrlList)
             ? ext.coverUrlList
             : (ext.coverUrl ? [ext.coverUrl] : []);
-        const displayName = ext.user?.nickname || getMemberName() || '成员';
+        const displayName = ext.user?.nickname || memberName || '成员';
         const avatar = normalize48Url(ext.user?.avatar || '');
         const dateText = formatTime(item.msgTime || ext.createAt);
         const title = stripHtml(ext.title || '');
@@ -886,6 +1003,17 @@ export function createMemberDynamicFeature(deps) {
     }
 
     bindMemberDynamicSearchDismiss();
+    document.addEventListener('visibilitychange', () => {
+        if (!isDynamicViewActive(dynamicQuery)) clearTimeout(dynamicQuery?.retryTimer);
+        else loadVisibleDynamicPage(dynamicQuery);
+    });
+    window.addEventListener?.('yaya:view-changed', () => {
+        if (!isDynamicViewActive(dynamicQuery)) clearTimeout(dynamicQuery?.retryTimer);
+        else loadVisibleDynamicPage(dynamicQuery);
+    });
+    window.addEventListener?.('yaya:account-state-changed', () => {
+        if (dynamicQuery && !isCurrentDynamicQuery(dynamicQuery)) clearDynamicQuery();
+    });
 
     return {
         handleMemberDynamicSearch,

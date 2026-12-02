@@ -562,6 +562,21 @@
                             </div>
                         </div>
 
+                        <div id="small-room-reading" class="small-room-reading" hidden>
+                            <p id="small-room-latest-preview" aria-live="polite" hidden></p>
+                            <div class="small-room-reading-heading">
+                                <label for="small-room-answer-input" id="small-room-question" hidden></label>
+                                <p id="small-room-reading-status" role="status"></p>
+                            </div>
+                            <button id="small-room-retry" type="button" class="btn btn-secondary" hidden>重新检查</button>
+                            <form id="small-room-answer" novalidate hidden>
+                                <div class="small-room-answer-row">
+                                    <input id="small-room-answer-input" class="input-control" placeholder="输入答案" autocomplete="off" required>
+                                    <button id="small-room-answer-submit" type="submit" class="btn btn-primary">确定</button>
+                                </div>
+                            </form>
+                        </div>
+
                     </div>
 
                 </div>

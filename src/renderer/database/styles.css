@@ -9,6 +9,7 @@
             --db-accent: #9b6a9c;
         }
 
+        :root[data-theme="dark"],
         .dark {
             --db-bg: transparent;
             --db-card: rgba(22, 27, 34, 0.78);
@@ -100,15 +101,6 @@
 
         .db-member-card {
             min-height: 72px;
-        }
-
-        .db-app .db-member-card[data-group="IDFT"] {
-            background: color-mix(in srgb, var(--db-member-accent) 9%, var(--db-card)) !important;
-            border-color: color-mix(in srgb, var(--db-member-accent) 38%, var(--db-border)) !important;
-        }
-
-        .dark .db-app .db-member-card[data-group="IDFT"] {
-            background: color-mix(in srgb, var(--db-member-accent) 22%, var(--db-card)) !important;
         }
 
         .db-member-card-avatar {

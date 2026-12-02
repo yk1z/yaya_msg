@@ -203,7 +203,9 @@
     </div>
 
     <script>
+        let notificationDismissing = false;
         window.renderYayaNotification = function renderYayaNotification(payload) {
+            if (notificationDismissing) return false;
             const value = payload || {};
             document.documentElement.dataset.theme = value.theme === 'dark' ? 'dark' : 'light';
             document.getElementById('title').textContent = value.title || '牙牙消息';
@@ -226,9 +228,9 @@
             };
             avatar.src = value.avatarUrl || value.appIconDataUrl || '';
             document.getElementById('app-icon').src = value.appIconDataUrl || '';
+            return true;
         };
 
-        let notificationDismissing = false;
         window.dismissYayaNotification = function dismissYayaNotification(action) {
             if (notificationDismissing) return;
             notificationDismissing = true;

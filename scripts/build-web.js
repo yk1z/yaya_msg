@@ -112,16 +112,6 @@ function getFileVersion(filePath) {
     return getContentVersion(fs.readFileSync(filePath));
 }
 
-function versionWebHomePoster() {
-    const poster = './src/web/assets/home-feature-20260610-v2-poster.jpg';
-    const versioned = `${poster}?v=${getFileVersion(path.join(outputDir, poster))}`;
-    const homeScript = path.join(outputDir, 'src/web/pocket-home.js');
-    const source = fs.readFileSync(homeScript, 'utf8');
-    if (!source.includes(poster)) throw new Error(`Missing static asset reference: ${poster}`);
-    fs.writeFileSync(homeScript, source.replaceAll(poster, versioned));
-    return versioned;
-}
-
 async function buildDatabaseRuntime(sourcePath, runtimePath, banner) {
     const source = fs.readFileSync(sourcePath, 'utf8');
     if (!source.trim()) throw new Error('数据库 JSX 脚本不存在');
@@ -508,7 +498,6 @@ async function buildWebAssets() {
 
     const { prepareWebIconAssets } = require('./web-icon-assets.cjs');
     prepareWebIconAssets(projectRoot, outputDir);
-    const poster = versionWebHomePoster();
     const copiedAssets = ['style.css', 'src/web', 'src/renderer']
         .flatMap(file => collectFiles(file, outputDir))
         .map(file => path.relative(outputDir, file).replaceAll(path.sep, '/'));
@@ -564,7 +553,7 @@ async function buildWebAssets() {
     await copyReferencedRendererScripts(indexHtml);
     indexHtml = configureDeferredWebScripts(indexHtml);
     indexHtml = indexHtml.replace('<link rel="stylesheet" href="./src/web/pocket-home.css',
-        `<link rel="stylesheet" href="./src/web/vendor/phosphor/style.css?v=__YAYA_BUILD_VERSION__">\n    <link rel="preload" as="image" href="${poster}">\n    <link rel="stylesheet" href="./src/web/pocket-home.css`);
+        '<link rel="stylesheet" href="./src/web/vendor/phosphor/style.css?v=__YAYA_BUILD_VERSION__">\n    <link rel="stylesheet" href="./src/web/pocket-home.css');
     indexHtml = versionWebIndexAssets(indexHtml, buildVersion);
     fs.writeFileSync(indexPath, indexHtml, 'utf8');
     const statusPath = path.join(outputDir, 'src', 'web', 'status-page.txt');

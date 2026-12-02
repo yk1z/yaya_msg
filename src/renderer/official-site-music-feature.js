@@ -20,6 +20,8 @@
     const R2_TRACKS_CACHE_STORAGE_KEY = 'yaya_official_site_r2_music_tracks_cache_v10';
     const VOLUME_STORAGE_KEY = 'yaya_music_volume_v2';
     const VIEW_MODE_STORAGE_KEY = 'yaya_official_site_music_view_mode_v1';
+    const MINI_PLAYER_STORAGE_KEY = 'yaya_desktop_music_mini_player';
+    const MINI_PLAYER_POSITION_KEY = 'yaya_desktop_music_mini_player_top';
     const TRACKS_CACHE_TTL = 24 * 60 * 60 * 1000;
     const DEFAULT_MUSIC_VOLUME = 0.43;
     const ALBUM_COVER_ELEMENT_CACHE_LIMIT = 320;
@@ -28,8 +30,12 @@
     const TRACK_ROW_OVERSCAN = 6;
     const QUEUE_ROW_HEIGHT = 53;
     const QUEUE_ROW_OVERSCAN = 5;
+    const MINI_QUEUE_ROW_HEIGHT = 38;
+    const MINI_QUEUE_MAX_HEIGHT = 224;
+    const MINI_PLAYER_HOVER_GRACE = 110;
     let trackWindow = null;
     let queueWindow = null;
+    let desktopMiniPlayer = null;
     const albumCoverElementCache = new Map();
     let activeR2MusicPublicOrigin = R2_MUSIC_PUBLIC_ORIGIN;
     const GROUPS = [
@@ -117,6 +123,7 @@
         playerStateSaveTimer: null,
         lastPlayerStateSavedAt: 0,
         restoredPlayerState: false,
+        pendingPlayerRestoreTime: null,
         suspendedPlaybackIntent: false,
         suppressNextPauseStateSave: false,
         mediaSessionBound: false,
@@ -257,24 +264,18 @@
 
     function getCachedOfficialSiteMusicCoverUrl(remoteUrl) {
         if (isOfficialSiteMusicWebRuntime() || !/^https?:\/\//i.test(String(remoteUrl || ''))) return '';
-        if (state.coverCacheUrls.has(remoteUrl)) return state.coverCacheUrls.get(remoteUrl);
-        try {
-            const cachedUrl = window.desktop?.imageCache?.getCachedThumbnailUrlSync?.(
-                remoteUrl,
-                MUSIC_COVER_CACHE_WIDTH
-            ) || '';
-            state.coverCacheUrls.set(remoteUrl, cachedUrl);
-            return cachedUrl;
-        } catch (error) {
-            window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/official-site-music-feature.js');
-            return '';
-        }
+        return state.coverCacheUrls.get(remoteUrl) || '';
     }
 
     function getOfficialSiteMusicCoverDisplayUrl(remoteUrl) {
         const normalizedUrl = String(remoteUrl || '').trim();
         if (!normalizedUrl) return '';
-        return getCachedOfficialSiteMusicCoverUrl(normalizedUrl) || normalizedUrl;
+        const cachedUrl = getCachedOfficialSiteMusicCoverUrl(normalizedUrl);
+        if (cachedUrl) return cachedUrl;
+        if (!isOfficialSiteMusicWebRuntime() && /^https?:\/\//i.test(normalizedUrl) && !state.coverCacheUrls.has(normalizedUrl)) {
+            void cacheOfficialSiteMusicCover(normalizedUrl);
+        }
+        return normalizedUrl;
     }
 
     async function cacheWebOfficialSiteMusicCover(remoteUrl) {
@@ -321,7 +322,7 @@
                     width: MUSIC_COVER_CACHE_WIDTH
                 }).then((result) => result?.success && result.url ? result.url : '');
             cacheTask.then((cachedUrl) => {
-                if (!isWeb && cachedUrl) state.coverCacheUrls.set(task.remoteUrl, cachedUrl);
+                if (!isWeb) state.coverCacheUrls.set(task.remoteUrl, cachedUrl || state.coverCacheUrls.get(task.remoteUrl) || '');
                 task.resolve(cachedUrl || '');
             }).catch((error) => {
                 window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/official-site-music-feature.js');
@@ -2195,21 +2196,21 @@
         }
     }
 
+    function isOfficialSiteMusicVisible() {
+        return $('view-official-site-music')?.style.display !== 'none';
+    }
+
     function startOfficialSiteProgressAnimation() {
         const audio = $('official-site-music-audio');
-        if (!audio || audio.paused || audio.ended) {
-            stopOfficialSiteProgressAnimation();
-            return;
-        }
-
         stopOfficialSiteProgressAnimation();
+        if (!audio || audio.paused || audio.ended || !isOfficialSiteMusicVisible()) return;
         const tick = () => {
-            updatePlayerProgress(false, getOfficialSiteProgressDisplayTime());
-            if (!audio.paused && !audio.ended) {
-                state.progressAnimationFrame = requestAnimationFrame(tick);
-            } else {
+            if (audio.paused || audio.ended || !isOfficialSiteMusicVisible()) {
                 state.progressAnimationFrame = null;
+                return;
             }
+            updatePlayerProgress(false, getOfficialSiteProgressDisplayTime());
+            state.progressAnimationFrame = requestAnimationFrame(tick);
         };
         state.progressAnimationFrame = requestAnimationFrame(tick);
     }
@@ -2505,12 +2506,15 @@
             card.classList.toggle('is-playing', Boolean(currentAlbumKey) && card.dataset.albumKey === currentAlbumKey);
         });
         document.querySelectorAll('.player-queue-item[data-track-id]').forEach((item) => {
-            item.classList.toggle('active', item.dataset.trackId === state.currentTrackId);
+            const current = item.dataset.trackId === state.currentTrackId;
+            item.classList.toggle('active', current);
+            item.setAttribute('aria-current', String(current));
         });
         const queuePanel = $('official-site-music-player-queue');
         if (queuePanel && queuePanel.style.display !== 'none') {
             window.requestAnimationFrame(() => centerOfficialSiteMusicQueueCurrent(true));
         }
+        desktopMiniPlayer?.centerQueue();
         updateFavoriteButton();
     }
 
@@ -2538,6 +2542,345 @@
         nextCover.src = nextCoverUrl;
     }
 
+    function initDesktopMusicMiniPlayer() {
+        if (!window.desktop?.platform || isOfficialSiteMusicWebRuntime() || window.desktop.isRoomWindow || window.desktop.isLiveWindow) return;
+        const root = document.querySelector('.app-container');
+        const audio = $('official-site-music-audio');
+        const lyricsButton = $('official-site-music-lyrics-toggle-btn');
+        if (!root || !audio || !lyricsButton) return;
+
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.id = 'official-site-music-mini-player-toggle';
+        toggle.className = lyricsButton.className;
+        toggle.title = '侧边播放条';
+        toggle.setAttribute('aria-label', toggle.title);
+        toggle.setAttribute('aria-controls', 'desktop-music-mini-player');
+        toggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="6"/><path d="M6 10h5m-5 4h3"/><circle cx="16" cy="12" r="2"/></svg>';
+        lyricsButton.replaceWith(toggle);
+
+        const dock = document.createElement('aside');
+        dock.id = 'desktop-music-mini-player';
+        dock.className = 'desktop-music-mini-player';
+        dock.setAttribute('aria-label', '迷你播放条');
+        dock.hidden = true;
+        dock.innerHTML = `
+            <button type="button" class="desktop-mini-music-handle" aria-label="迷你播放条"
+                aria-controls="desktop-mini-music-panel" aria-expanded="false">
+                <img class="desktop-mini-music-cover" src="./icon.png" alt="" draggable="false">
+            </button>
+            <div class="desktop-mini-music-panel" id="desktop-mini-music-panel" inert>
+                <div class="desktop-mini-music-controls">
+                    <button type="button" data-prev aria-label="上一首" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6v12m10-11-7 5 7 5z"/></svg></button>
+                    <button type="button" data-play aria-label="播放" disabled>
+                        <svg class="desktop-mini-icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 9 6-9 6z"/></svg>
+                        <svg class="desktop-mini-icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12m6-12v12"/></svg>
+                    </button>
+                    <button type="button" data-next aria-label="下一首" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 6v12M7 7l7 5-7 5z"/></svg></button>
+                    <button type="button" data-queue aria-label="播放列表" aria-controls="desktop-mini-music-queue" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7h12M6 12h12M6 17h8"/><circle cx="18" cy="17" r="1.4" fill="currentColor" stroke="none"/></svg></button>
+                </div>
+                <button type="button" class="desktop-mini-music-track">
+                    <span><strong data-track-title>未播放</strong><span data-track-subtitle>打开音乐选择歌曲</span></span>
+                </button>
+                <div class="desktop-mini-music-timeline">
+                    <input type="range" aria-label="播放进度" min="0" max="1" step="0.1" value="0" disabled>
+                    <span data-time>00:00 / 00:00</span>
+                </div>
+            </div>
+            <section class="desktop-mini-music-queue" id="desktop-mini-music-queue" aria-labelledby="desktop-mini-music-queue-title" hidden>
+                <div class="desktop-mini-music-queue-header"><strong id="desktop-mini-music-queue-title">播放列表</strong><span data-queue-count></span></div>
+                <div class="player-queue-list"></div>
+            </section>`;
+        root.appendChild(dock);
+
+        const handle = dock.querySelector('.desktop-mini-music-handle');
+        const panel = dock.querySelector('.desktop-mini-music-panel');
+        const trackButton = dock.querySelector('.desktop-mini-music-track');
+        const trackTitle = trackButton.querySelector('[data-track-title]');
+        const trackSubtitle = trackButton.querySelector('[data-track-subtitle]');
+        const cover = handle.querySelector('img');
+        cover.addEventListener('error', () => {
+            if (cover.getAttribute('src') !== './icon.png') cover.setAttribute('src', './icon.png');
+        });
+        const previous = panel.querySelector('[data-prev]');
+        const play = panel.querySelector('[data-play]');
+        const next = panel.querySelector('[data-next]');
+        const queueButton = panel.querySelector('[data-queue]');
+        const queuePanel = dock.querySelector('.desktop-mini-music-queue');
+        const queueList = queuePanel.querySelector('.player-queue-list');
+        const queueCount = queuePanel.querySelector('[data-queue-count]');
+        const seek = panel.querySelector('input');
+        const time = panel.querySelector('[data-time]');
+        let enabled = false;
+        try { enabled = readStringSetting(MINI_PLAYER_STORAGE_KEY, '0') === '1'; } catch (_) {}
+        let expanded = false;
+        let pointerInside = false;
+        let hoverCollapseTimer = 0;
+        let hasTrack = false;
+        const dockStyles = getComputedStyle(dock);
+        const defaultTop = Number.parseFloat(dockStyles.insetBlockStart) || 94;
+        const tabHeight = Number.parseFloat(dockStyles.getPropertyValue('--mini-music-height')) || 52;
+        let preferredTop = defaultTop;
+        try {
+            const stored = Number.parseFloat(readStringSetting(MINI_PLAYER_POSITION_KEY));
+            if (Number.isFinite(stored)) preferredTop = stored;
+        } catch (_) {}
+        let drag = null;
+        let positionFrame = null;
+        let suppressPointerClick = false;
+        let miniQueueWindow = null;
+
+        function clampTop(value) {
+            return Math.max(0, Math.min(Math.max(0, root.clientHeight - tabHeight), Math.round(value)));
+        }
+
+        function renderPosition() {
+            dock.style.setProperty('--mini-music-top', `${clampTop(drag?.moved ? drag.top : preferredTop)}px`);
+            if (!queuePanel.hidden) positionQueue();
+        }
+
+        function positionQueue() {
+            const { top, bottom } = dock.getBoundingClientRect();
+            const bounds = root.getBoundingClientRect();
+            const above = top - bounds.top - 12;
+            const below = bounds.bottom - bottom - 12;
+            const opensAbove = below < MINI_QUEUE_MAX_HEIGHT && above > below;
+            queuePanel.classList.toggle('is-above', opensAbove);
+            queuePanel.style.maxHeight = `${Math.max(0, Math.min(MINI_QUEUE_MAX_HEIGHT, opensAbove ? above : below))}px`;
+        }
+
+        function renderQueue() {
+            if (queuePanel.hidden) return;
+            const tracks = getOfficialSiteMusicQueueTracks();
+            queueCount.textContent = window.YayaRendererUtils.t(`${tracks.length} 首`);
+            if (!tracks.length) {
+                miniQueueWindow = null;
+                const empty = document.createElement('div');
+                empty.className = 'desktop-mini-music-queue-empty';
+                empty.textContent = window.YayaRendererUtils.t('暂无播放列表');
+                queueList.replaceChildren(empty);
+                return;
+            }
+            if (!miniQueueWindow) {
+                const rows = document.createElement('div');
+                rows.style.overflowAnchor = 'none';
+                queueList.replaceChildren(rows);
+                miniQueueWindow = { list: queueList, rows, compact: true, rowHeight: MINI_QUEUE_ROW_HEIGHT };
+            }
+            miniQueueWindow.tracks = tracks;
+            updateOfficialSiteQueueWindow(true, miniQueueWindow);
+            centerOfficialSiteMusicQueueCurrent(false, miniQueueWindow);
+        }
+
+        function setQueueOpen(open) {
+            if (open === !queuePanel.hidden) return;
+            queuePanel.hidden = !open;
+            queueButton.setAttribute('aria-expanded', String(open));
+            if (open) {
+                positionQueue();
+                renderQueue();
+            } else {
+                miniQueueWindow = null;
+                queueList.replaceChildren();
+            }
+        }
+
+        function finishDrag(pointerId, cancelled = false) {
+            if (!drag || drag.id !== pointerId) return;
+            const ended = drag;
+            drag = null;
+            if (positionFrame !== null) cancelAnimationFrame(positionFrame);
+            positionFrame = null;
+            dock.classList.remove('is-dragging');
+            if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+            if (!ended.moved) return;
+            suppressPointerClick = true;
+            if (!cancelled) {
+                preferredTop = clampTop(ended.top);
+                try { writeStringSetting(MINI_PLAYER_POSITION_KEY, String(preferredTop)); } catch (_) {}
+            }
+            renderPosition();
+        }
+
+        function updatePlayback() {
+            const playing = hasTrack && !audio.paused && !audio.ended;
+            dock.dataset.playing = String(playing);
+            const label = playing ? '暂停' : '播放';
+            play.setAttribute('aria-label', label);
+        }
+
+        function updateProgress(preview = null) {
+            if (!expanded) return;
+            const audioDuration = hasTrack && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+            const pendingTime = state.pendingPlayerRestoreTime;
+            const savedDuration = pendingTime === null ? 0 : parseTrackDuration(getCurrentOfficialSiteTrack()?.duration);
+            const duration = audioDuration || (Number.isFinite(savedDuration) && savedDuration > 0 ? savedDuration : 0);
+            seek.disabled = !audioDuration || pendingTime !== null;
+            seek.max = String(duration || Math.max(1, pendingTime ?? 0));
+            if (preview === null && !seek.matches(':active')) seek.value = String(pendingTime ?? (audioDuration ? audio.currentTime : 0));
+            const current = pendingTime ?? preview ?? (seek.matches(':active') ? Number(seek.value) : (audioDuration ? audio.currentTime : 0));
+            seek.style.setProperty('--mini-music-progress', `${duration ? Math.max(0, Math.min(100, current / duration * 100)) : 0}%`);
+            const label = `${formatDuration(current)} / ${pendingTime !== null && !duration ? '--:--' : formatDuration(duration)}`;
+            if (time.textContent !== label) time.textContent = label;
+        }
+
+        function setExpanded(value) {
+            window.clearTimeout(hoverCollapseTimer);
+            hoverCollapseTimer = 0;
+            expanded = enabled && value;
+            if (!expanded) setQueueOpen(false);
+            handle.setAttribute('aria-expanded', String(expanded));
+            panel.inert = !expanded;
+            dock.classList.toggle('is-expanded', expanded);
+            if (expanded) updateProgress();
+        }
+
+        function scheduleHoverCollapse() {
+            if (!expanded || pointerInside || !queuePanel.hidden || hoverCollapseTimer) return;
+            hoverCollapseTimer = window.setTimeout(() => {
+                hoverCollapseTimer = 0;
+                if (pointerInside || !queuePanel.hidden) return;
+                const focused = document.activeElement;
+                if (!panel.contains(focused) || !focused.matches(':focus-visible')) setExpanded(false);
+            }, MINI_PLAYER_HOVER_GRACE);
+        }
+
+        function resetExpansion() {
+            pointerInside = false;
+            setExpanded(false);
+        }
+
+        function refreshEnabled() {
+            toggle.classList.toggle('active', enabled);
+            toggle.setAttribute('aria-pressed', String(enabled));
+            dock.hidden = !enabled;
+            renderPosition();
+            resetExpansion();
+        }
+
+        toggle.addEventListener('click', () => {
+            const value = !enabled;
+            try {
+                writeStringSetting(MINI_PLAYER_STORAGE_KEY, value ? '1' : '0');
+                enabled = value;
+                refreshEnabled();
+            } catch (_) { showOfficialMusicToast('保存迷你播放条设置失败'); }
+        });
+        dock.addEventListener('pointerenter', event => {
+            if (event.pointerType === 'touch' || drag?.moved) return;
+            pointerInside = true;
+            setExpanded(true);
+        });
+        dock.addEventListener('pointerleave', () => {
+            pointerInside = false;
+            scheduleHoverCollapse();
+        });
+        dock.addEventListener('focusout', event => {
+            if (!dock.contains(event.relatedTarget)) scheduleHoverCollapse();
+        });
+        handle.addEventListener('pointerdown', event => {
+            if (!enabled || drag || !event.isPrimary || event.button !== 0) return;
+            suppressPointerClick = false;
+            const top = clampTop(preferredTop);
+            drag = { id: event.pointerId, startY: event.clientY, startTop: top, top, moved: false };
+            try { handle.setPointerCapture(event.pointerId); } catch (_) {}
+        });
+        handle.addEventListener('pointermove', event => {
+            if (!drag || event.pointerId !== drag.id) return;
+            const distance = event.clientY - drag.startY;
+            if (!drag.moved) {
+                if (Math.abs(distance) < 5) return;
+                drag.moved = true;
+                dock.classList.add('is-dragging');
+                resetExpansion();
+            }
+            event.preventDefault();
+            drag.top = drag.startTop + distance;
+            if (positionFrame === null) positionFrame = requestAnimationFrame(() => {
+                positionFrame = null;
+                renderPosition();
+            });
+        });
+        handle.addEventListener('pointerup', event => {
+            if (drag?.id === event.pointerId && drag.moved) drag.top = drag.startTop + event.clientY - drag.startY;
+            finishDrag(event.pointerId);
+        });
+        for (const event of ['pointercancel', 'lostpointercapture']) {
+            handle.addEventListener(event, pointer => finishDrag(pointer.pointerId, true));
+        }
+        handle.addEventListener('click', event => {
+            if (suppressPointerClick && event.detail > 0) {
+                suppressPointerClick = false;
+                return;
+            }
+            setExpanded(pointerInside && event.detail > 0 || !expanded);
+        });
+        dock.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || (!expanded && !drag?.moved)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!queuePanel.hidden) {
+                queueButton.focus({ preventScroll: true });
+                setQueueOpen(false);
+                return;
+            }
+            if (drag) finishDrag(drag.id, true);
+            handle.focus({ preventScroll: true });
+            setExpanded(false);
+        });
+        document.addEventListener('pointerdown', event => { if (!dock.contains(event.target) && expanded) resetExpansion(); });
+        window.addEventListener('resize', renderPosition);
+        for (const event of ['yaya:view-changed', 'blur']) window.addEventListener(event, () => {
+            if (drag) finishDrag(drag.id, true);
+            resetExpansion();
+        });
+        trackButton.addEventListener('click', () => {
+            resetExpansion();
+            window.switchView('official-site-music');
+        });
+        previous.addEventListener('click', playOfficialSitePrevious);
+        play.addEventListener('click', toggleOfficialSiteMusicPlay);
+        next.addEventListener('click', playOfficialSiteNext);
+        queueButton.addEventListener('click', () => setQueueOpen(queuePanel.hidden));
+        bindMusicListWindow(queueList, MINI_QUEUE_ROW_HEIGHT, () => miniQueueWindow,
+            force => updateOfficialSiteQueueWindow(force, miniQueueWindow));
+        seek.addEventListener('input', () => updateProgress(Number(seek.value)));
+        seek.addEventListener('change', () => seekOfficialSiteMusic(seek.value));
+        for (const event of ['play', 'pause', 'ended', 'error']) audio.addEventListener(event, updatePlayback);
+        for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked']) {
+            audio.addEventListener(event, () => updateProgress());
+        }
+
+        desktopMiniPlayer = {
+            renderQueue,
+            updateProgress,
+            centerQueue() {
+                if (miniQueueWindow) window.requestAnimationFrame(() => centerOfficialSiteMusicQueueCurrent(false, miniQueueWindow));
+            },
+            setTrack(track, coverUrl) {
+                hasTrack = Boolean(track);
+                trackTitle.textContent = track ? getOfficialSiteTrackDisplayTitle(track) : '未播放';
+                trackSubtitle.textContent = track ? getTrackSubtitle(track) : '打开音乐选择歌曲';
+                if (cover.getAttribute('src') !== coverUrl) cover.setAttribute('src', coverUrl);
+                previous.disabled = play.disabled = next.disabled = !hasTrack;
+                updatePlayback();
+                updateProgress();
+            }
+        };
+        refreshEnabled();
+        const saved = enabled ? readOfficialSiteMusicPlayerState() : null;
+        if (saved?.trackKey || saved?.trackId || saved?.mp3) {
+            const restoreOnStartup = () => {
+                if (enabled && !state.currentTrackId) void loadOfficialSiteMusic({ background: true });
+            };
+            if (typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(restoreOnStartup, { timeout: 700 });
+            } else {
+                window.setTimeout(restoreOnStartup, 0);
+            }
+        }
+    }
+
     function updateCurrentTrackDisplay(track) {
         const title = $('official-site-music-current-title');
         const subtitle = $('official-site-music-current-subtitle');
@@ -2548,19 +2891,15 @@
         if (subtitle) {
             subtitle.textContent = getTrackSubtitle(track);
         }
-        if (cover) {
-            const nextCoverUrl = track && track.coverUrl
-                ? getOfficialSiteMusicCoverDisplayUrl(track.coverUrl)
-                : './icon.png';
-            updateOfficialSiteMusicCover(cover, nextCoverUrl);
-        }
+        const nextCoverUrl = track && track.coverUrl ? getOfficialSiteMusicCoverDisplayUrl(track.coverUrl) : './icon.png';
+        if (cover) updateOfficialSiteMusicCover(cover, nextCoverUrl);
+        desktopMiniPlayer?.setTrack(track, nextCoverUrl);
         updateFavoriteButton();
         updateOfficialSiteMediaSessionMetadata(track);
     }
 
     function restoreOfficialSiteMusicPlayerState() {
-        if (state.restoredPlayerState || !state.isLoaded || !state.allTracks.length) return;
-        state.restoredPlayerState = true;
+        if (state.restoredPlayerState || state.currentTrackId || !state.isLoaded || !state.allTracks.length) return;
 
         const savedState = readOfficialSiteMusicPlayerState();
         const audio = $('official-site-music-audio');
@@ -2579,7 +2918,10 @@
 
         if (!track) return;
 
+        state.restoredPlayerState = true;
         const resumeTime = Math.max(0, Number(savedState.currentTime) || 0);
+        const playbackRequestId = state.playbackRequestId;
+        state.pendingPlayerRestoreTime = resumeTime;
         state.currentTrackId = track.id;
         audio.src = track.mp3;
         updateCurrentTrackDisplay(track);
@@ -2587,26 +2929,27 @@
         syncOfficialSiteProgressAnchor();
         updatePlayerProgress(false, resumeTime);
 
-        const applyTimeAndMaybePlay = () => {
-            const targetTime = resumeTime;
+        const applyRestoredPosition = () => {
+            if (playbackRequestId !== state.playbackRequestId) return;
+            const targetTime = Number.isFinite(audio.duration) && audio.duration > 0
+                ? Math.min(resumeTime, Math.max(0, audio.duration - 0.2))
+                : resumeTime;
             try {
-                if (Number.isFinite(audio.duration) && audio.duration > 0) {
-                    audio.currentTime = Math.min(targetTime, Math.max(0, audio.duration - 0.2));
-                } else {
-                    audio.currentTime = targetTime;
-                }
+                audio.currentTime = targetTime;
             } catch (_) { window.YayaRendererUtils.reportIgnoredError(_, 'src/renderer/official-site-music-feature.js'); }
+            state.pendingPlayerRestoreTime = null;
             syncOfficialSiteProgressAnchor();
             updatePlayerProgress();
             state.suspendedPlaybackIntent = false;
-            saveOfficialSiteMusicPlayerState({ currentTime: targetTime, wasPlaying: false });
+            saveOfficialSiteMusicPlayerState({ currentTime: targetTime });
             updatePlayerButton();
+            desktopMiniPlayer?.updateProgress();
         };
 
         if (audio.readyState >= 1) {
-            applyTimeAndMaybePlay();
+            applyRestoredPosition();
         } else {
-            audio.addEventListener('loadedmetadata', applyTimeAndMaybePlay, { once: true });
+            audio.addEventListener('loadedmetadata', applyRestoredPosition, { once: true });
             audio.load();
         }
 
@@ -2874,6 +3217,7 @@
     }
 
     function renderOfficialSiteQueue() {
+        desktopMiniPlayer?.renderQueue();
         const queuePanel = $('official-site-music-player-queue');
         if (!queuePanel || queuePanel.style.display === 'none') return;
         const listEl = $('official-site-music-player-queue-list');
@@ -2905,32 +3249,36 @@
         }
     }
 
-    function updateOfficialSiteQueueWindow(force = false) {
-        if (!queueWindow) return;
-        const { list, rows, tracks } = queueWindow;
+    function updateOfficialSiteQueueWindow(force = false, currentWindow = queueWindow) {
+        if (!currentWindow) return;
+        const { list, rows, tracks, compact, rowHeight = QUEUE_ROW_HEIGHT } = currentWindow;
         const viewport = list.clientHeight;
-        const scrollTop = Math.min(list.scrollTop, Math.max(0, tracks.length * QUEUE_ROW_HEIGHT - viewport));
-        const first = Math.floor(Math.max(0, scrollTop) / QUEUE_ROW_HEIGHT);
+        const scrollTop = Math.min(list.scrollTop, Math.max(0, tracks.length * rowHeight - viewport));
+        const first = Math.floor(Math.max(0, scrollTop) / rowHeight);
         const start = Math.max(0, first - QUEUE_ROW_OVERSCAN);
-        const end = Math.min(tracks.length, first + Math.ceil(viewport / QUEUE_ROW_HEIGHT) + QUEUE_ROW_OVERSCAN + 1);
-        if (!force && start === queueWindow.start && end === queueWindow.end) return;
+        const end = Math.min(tracks.length, first + Math.ceil(viewport / rowHeight) + QUEUE_ROW_OVERSCAN + 1);
+        if (!force && start === currentWindow.start && end === currentWindow.end) return;
         const focusedTrackId = rows.contains(document.activeElement) ? document.activeElement.dataset.trackId : null;
-        queueWindow.start = start;
-        queueWindow.end = end;
-        rows.style.paddingBlock = `${start * QUEUE_ROW_HEIGHT}px ${(tracks.length - end) * QUEUE_ROW_HEIGHT}px`;
-        rows.innerHTML = tracks.slice(start, end).map((track, index) => `
-            <button class="player-queue-item ${track.id === state.currentTrackId ? 'active' : ''}"
-                type="button" style="height:${QUEUE_ROW_HEIGHT}px;box-sizing:border-box"
-                data-track-id="${escapeHtml(track.id)}" onclick="event.stopPropagation(); playOfficialSiteTrack(this.dataset.trackId)"
-                oncontextmenu="openOfficialSiteMusicContextMenu(event, this.dataset.trackId)">
+        currentWindow.start = start;
+        currentWindow.end = end;
+        rows.style.paddingBlock = `${start * rowHeight}px ${(tracks.length - end) * rowHeight}px`;
+        rows.innerHTML = tracks.slice(start, end).map((track, index) => {
+            const current = track.id === state.currentTrackId;
+            const album = getOfficialSiteAlbumDisplayName(track.album);
+            return `
+            <button class="player-queue-item${current ? ' active' : ''}" aria-current="${current}"
+                type="button" style="height:${rowHeight}px;box-sizing:border-box"
+                data-track-id="${escapeHtml(track.id)}" onclick="event.stopPropagation(); playOfficialSiteTrack(this.dataset.trackId)"${compact ? '' :
+                    ' oncontextmenu="openOfficialSiteMusicContextMenu(event, this.dataset.trackId)"'}>
                 <span class="player-queue-item-index">${start + index + 1}</span>
                 <div class="player-queue-item-main">
                     <div class="player-queue-item-title">${escapeHtml(getOfficialSiteTrackDisplayTitle(track))}</div>
                     <div class="player-queue-item-sub">${escapeHtml(getTrackSubtitle(track))}</div>
                 </div>
-                <span class="player-queue-item-time">${escapeHtml(getOfficialSiteAlbumDisplayName(track.album) || '-')}</span>
+                ${album || !compact ? `<span class="player-queue-item-time">${escapeHtml(album || '-')}</span>` : ''}
             </button>
-        `).join('');
+        `;
+        }).join('');
         if (focusedTrackId) rows.querySelector(`[data-track-id="${CSS.escape(focusedTrackId)}"]`)?.focus({ preventScroll: true });
     }
 
@@ -2949,12 +3297,12 @@
         });
     }
 
-    function centerOfficialSiteMusicQueueCurrent(smooth = false) {
-        if (!queueWindow || !state.currentTrackId) return false;
-        const { list, tracks } = queueWindow;
+    function centerOfficialSiteMusicQueueCurrent(smooth = false, currentWindow = queueWindow) {
+        if (!currentWindow || !state.currentTrackId) return false;
+        const { list, tracks, rowHeight = QUEUE_ROW_HEIGHT } = currentWindow;
         const index = tracks.findIndex(track => track.id === state.currentTrackId);
         if (index < 0) return false;
-        const targetTop = (index + 0.5) * QUEUE_ROW_HEIGHT - list.clientHeight / 2;
+        const targetTop = (index + 0.5) * rowHeight - list.clientHeight / 2;
         const prefersReducedMotion = typeof window.matchMedia === 'function'
             && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         const safeTargetTop = Math.max(0, targetTop);
@@ -2962,17 +3310,29 @@
             list.scrollTo({ top: safeTargetTop, behavior: 'smooth' });
         } else {
             list.scrollTop = safeTargetTop;
-            updateOfficialSiteQueueWindow();
+            updateOfficialSiteQueueWindow(false, currentWindow);
         }
         return true;
     }
 
     async function loadOfficialSiteMusic(options = {}) {
         ensureOfficialSiteMusicPinyinReady();
-        if (state.isLoading) return;
+        const shouldRender = () => !options.background || isOfficialSiteMusicVisible();
+        if (state.isLoading) {
+            if (shouldRender()) renderOfficialSiteMusic();
+            return;
+        }
         if (state.isLoaded && !options.force) {
+            if (!shouldRender()) return;
             renderOfficialSiteMusic();
-            restoreOfficialSiteMusicCurrentPosition();
+            if (isOfficialSiteMusicWebRuntime()) {
+                restoreOfficialSiteMusicCurrentPosition();
+            } else {
+                syncOfficialSiteProgressAnchor();
+                updatePlayerProgress();
+                updatePlayerButton();
+                startOfficialSiteProgressAnimation();
+            }
             return;
         }
 
@@ -2992,7 +3352,7 @@
             state.isLoaded = true;
             restoreOfficialSiteMusicPlayerState();
         }
-        renderOfficialSiteMusic();
+        if (shouldRender()) renderOfficialSiteMusic();
 
         try {
             const r2Tracks = await loadR2PerformanceMusicTracks();
@@ -3011,11 +3371,13 @@
             state.errorMessage = error && error.message ? error.message : '自有音乐源加载失败';
             setEmpty(state.errorMessage);
             setStatus('加载失败');
-            showOfficialMusicToast('音乐源加载失败');
+            if (shouldRender()) showOfficialMusicToast('音乐源加载失败');
         } finally {
             state.isLoading = false;
-            renderOfficialSiteMusic();
-            if (state.isLoaded) warmOfficialSiteMusicCoverCache();
+            if (shouldRender()) {
+                renderOfficialSiteMusic();
+                if (state.isLoaded) warmOfficialSiteMusicCoverCache();
+            }
         }
     }
 
@@ -3025,6 +3387,7 @@
         if (!track || !audio) return;
 
         const playbackRequestId = ++state.playbackRequestId;
+        state.pendingPlayerRestoreTime = null;
         const sameTrack = state.currentTrackId === track.id && Boolean(audio.src || audio.currentSrc);
         state.currentTrackId = track.id;
         if (!sameTrack) {
@@ -3490,7 +3853,8 @@
         });
         audio.addEventListener('timeupdate', () => {
             syncOfficialSiteProgressAnchor();
-            updatePlayerProgress();
+            if (isOfficialSiteMusicVisible()) updatePlayerProgress();
+            else updateOfficialSiteMediaSessionPosition();
             requestOfficialSiteMusicPlayerStateSave();
         });
         audio.addEventListener('durationchange', () => {
@@ -3606,6 +3970,7 @@
             state.playMode = savedState.playMode;
         }
         initOfficialSiteMusicAudio();
+        initDesktopMusicMiniPlayer();
         updatePlayModeButton();
         updateVolumeUI();
         updateOfficialSiteMusicLyricsButton();

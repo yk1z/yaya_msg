@@ -285,7 +285,7 @@
             if (state?.model !== 'ready') {
                 showText(container, state?.model === 'downloading'
                     ? '语音识别模型正在下载，请下载完成后再试'
-                    : '请先在主窗口的设置中下载语音识别模型');
+                    : '请先在设置中下载语音识别模型');
                 return;
             }
             if (transcribing) {

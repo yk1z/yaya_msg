@@ -1,5 +1,6 @@
-        import React, { useState, useMemo, useRef, useEffect } from 'react';
+        import React, { useState, useMemo, useRef, useEffect, useLayoutEffect, useDeferredValue } from 'react';
         import { createRoot } from 'react-dom/client';
+        import { flushSync } from 'react-dom';
         import { pinyin } from 'pinyin-pro';
         import { loadProfilePhotoHistory, selectProfilePhotoHistory } from './profile-photo-history.mjs';
         import { Search, Users, Upload, Heart, MapPin, Calendar, Hash, X, Layers, ChevronDown, Check, Cake, Trophy, FileText, Clock, ArrowUpCircle, LogOut, GraduationCap, Copy, Moon, Sun, List, UserSquare2, Sparkles, TrendingUp, TrendingDown, Minus, Music, Disc, AlertCircle, Mic2, Loader2, ExternalLink, ClipboardCopy, Star, Ruler, Droplet, UserCircle, CalendarDays, Activity } from 'lucide-react';
@@ -44,6 +45,44 @@
             stages: `${COS_BASE}/stages.json`,
             fxzp: `${COS_BASE}/fxzp.json`,
             lyrics: `${COS_BASE}/lyrics/`
+        };
+
+        const extractMembersList = (data) => (
+            Array.isArray(data) ? data : (data && Array.isArray(data.roomId) ? data.roomId : [])
+        ).filter(Boolean);
+
+        const getInitialMembers = () => {
+            if (typeof window === 'undefined') return DEMO_DATA;
+            const synced = extractMembersList(window.YayaDataSync?.peek?.(DATA_URLS.members));
+            if (synced.length > 0) return synced;
+            if (Array.isArray(window.memberData) && window.memberData.length > 0) {
+                return window.memberData.filter(Boolean);
+            }
+            const cached = window.YayaMemberDataStore?.readCachedMemberDataList?.();
+            if (Array.isArray(cached) && cached.length > 0) return cached.filter(Boolean);
+            return DEMO_DATA;
+        };
+
+        const getInitialArrayData = (url) => {
+            if (typeof window === 'undefined') return [];
+            const data = window.YayaDataSync?.peek?.(url);
+            return Array.isArray(data) && data.length > 0 ? data : [];
+        };
+
+        const resolveInitialDarkMode = () => {
+            if (typeof window !== 'undefined') {
+                const docTheme = window.document.documentElement.getAttribute('data-theme');
+                if (docTheme) {
+                    return docTheme === 'dark';
+                }
+                const settingsApi = getDesktopSettingsApi();
+                const storedTheme = settingsApi && typeof settingsApi.getSettingValueSync === 'function'
+                    ? settingsApi.getSettingValueSync('theme', '')
+                    : localStorage.getItem('theme');
+                return storedTheme === 'dark' ||
+                    (!storedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            }
+            return false;
         };
 
         const LYRICS_INDEX_URL = `${COS_BASE}/lyrics-index.json`;
@@ -275,7 +314,7 @@
             "TEAM K": "text-[#FF5043] bg-[#FF5043]/10 border-[#FF5043]/30 dark:bg-[#FF5043]/20",
             "TEAM CII": "text-[#D21217] bg-[#D21217]/10 border-[#D21217]/30 dark:text-[#ff6b6e] dark:bg-[#ff6b6e]/20 dark:border-[#ff6b6e]/30",
             "TEAM GII": "text-[#0061C0] bg-[#0061C0]/10 border-[#0061C0]/30 dark:text-[#4d9eff] dark:bg-[#4d9eff]/20 dark:border-[#4d9eff]/30",
-            "IDFT": GROUP_COLORS.IDFT,
+            "IDFT": "text-[#900058] bg-[#900058]/10 border-[#900058]/30 dark:text-[#ffb3d9] dark:bg-[#900058]/20 dark:border-[#900058]/50",
             "荣誉毕业生": "text-gray-500 bg-gray-100 border-gray-200 dark:text-gray-400 dark:bg-gray-800 dark:border-gray-700",
             "预备生": "text-gray-500 bg-gray-100 border-gray-200 dark:text-gray-400 dark:bg-gray-800 dark:border-gray-700",
             "海外练习生": "text-gray-500 bg-gray-100 border-gray-200 dark:text-gray-400 dark:bg-gray-800 dark:border-gray-700",
@@ -309,6 +348,10 @@
             if (TEAM_COLORS[teamName]) return TEAM_COLORS[teamName];
             return TEAM_COLORS["default"];
         };
+
+        const getTeamHeadingColor = (teamName) => getTeamStyle(teamName)
+            .split(/\s+/)
+            .find(cls => cls.startsWith('text-')) || 'text-gray-500';
 
         const checkIsActive = (member) => {
             if (member.isy === 'y' || member.isy === 'Y') return true;
@@ -368,11 +411,18 @@
                 .join('');
         };
 
+        const searchPinyinCache = new Map();
+
         const getSearchPinyin = (value) => {
             const text = String(value || '').trim();
             if (!text) return '';
+            const cached = searchPinyinCache.get(text);
+            if (cached !== undefined) return cached;
             try {
-                return pinyin(text, { toneType: 'none' }).toLowerCase();
+                const result = pinyin(text, { toneType: 'none' }).toLowerCase();
+                if (searchPinyinCache.size >= 4000) searchPinyinCache.clear();
+                searchPinyinCache.set(text, result);
+                return result;
             } catch (error) {
                 return '';
             }
@@ -406,7 +456,7 @@
             const isLeftCard = index % 2 === 0;
 
             return (
-                <div className={`rounded-xl border border-gray-200 bg-white dark:bg-gray-900 dark:border-gray-800 p-5 shadow-xs hover:shadow-md transition-all duration-300 animate-content group flex flex-col justify-between h-full text-left ${isLeftCard ? 'md:text-right' : 'md:text-left'}`}>
+                <div className={`rounded-xl border border-gray-200 bg-white dark:bg-gray-900 dark:border-gray-800 p-5 shadow-xs hover:shadow-md transition-all duration-300 group flex flex-col justify-between h-full text-left ${isLeftCard ? 'md:text-right' : 'md:text-left'}`}>
                     <div>
                         <div className={`flex items-start mb-2 ${isLeftCard ? 'md:flex-row-reverse justify-between' : 'justify-between'}`}>
                             <span className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${getTeamStyle(data.队伍)}`}>
@@ -448,7 +498,7 @@
             const cardStyle = getAlbumCardStyle(album.分团);
 
             return (
-                <div className={`rounded-xl border overflow-hidden shadow-xs hover:shadow-md transition-shadow duration-300 animate-content group ${cardStyle}`}>
+                <div className={`rounded-xl border overflow-hidden shadow-xs hover:shadow-md transition-shadow duration-300 group ${cardStyle}`}>
                     <div className="p-5 border-b border-black/5 dark:border-white/5 flex items-start justify-between">
                         <div className="flex-1">
                             <div className="flex items-center gap-2 mb-2">
@@ -720,7 +770,7 @@
             };
 
             return (
-                <div className={`rounded-xl border ${borderColor} ${bgColor} p-4 flex items-center justify-between shadow-xs hover:shadow-md transition-all duration-300 animate-content group`}>
+                <div className={`rounded-xl border ${borderColor} ${bgColor} p-4 flex items-center justify-between shadow-xs hover:shadow-md transition-all duration-300 group`}>
                     <div className="flex items-center gap-4">
                         <div className={`w-12 h-12 shrink-0 flex items-center justify-center rounded-full font-bold ${displayRank.length > 2 ? 'text-sm' : 'text-lg'} ${rankColor} bg-white dark:bg-gray-800 shadow-xs border border-gray-100 dark:border-gray-700`}>
                             {displayRank}
@@ -1087,12 +1137,9 @@
 
         const MemberCard = ({ member, onClick }) => {
             const isActive = checkIsActive(member);
-            const isIdft = member.groupName === 'IDFT';
             return (
                 <div
-                    className={`db-member-card bg-white rounded-lg shadow-xs hover:shadow-md border p-3 cursor-pointer transition-all duration-200 animate-content group flex items-center justify-between hover:bg-gray-50 dark:bg-gray-800 dark:hover:bg-gray-750 ${isActive ? 'border-gray-200 dark:border-gray-700' : 'border-gray-100 bg-gray-50 opacity-80 dark:bg-gray-800/50 dark:border-gray-800'}`}
-                    data-group={isIdft ? 'IDFT' : undefined}
-                    style={isIdft ? { '--db-member-accent': getGroupAccentColor(member.groupName) } : undefined}
+                    className={`db-member-card bg-white rounded-lg shadow-xs hover:shadow-md border p-3 cursor-pointer transition-all duration-200 group flex items-center justify-between hover:bg-gray-50 dark:bg-gray-800 dark:hover:bg-gray-750 ${isActive ? 'border-gray-200 dark:border-gray-700' : 'border-gray-100 bg-gray-50 opacity-80 dark:bg-gray-800/50 dark:border-gray-800'}`}
                     onClick={() => onClick(member)}
                 >
                     <div className="flex items-center min-w-0 flex-1 gap-3">
@@ -1113,17 +1160,21 @@
         function App() {
             const currentLocale = useYayaLocale();
             const persistedUiState = useMemo(() => getInitialDatabaseUiState(), []);
-            const [members, setMembers] = useState(DEMO_DATA);
-            const [zxData, setZxData] = useState([]);
-            const [stagesData, setStagesData] = useState([]);
-            const [fxzpData, setFxzpData] = useState([]);
+            const initialMembers = useMemo(() => getInitialMembers(), []);
+            const initialZxData = useMemo(() => getInitialArrayData(DATA_URLS.zx), []);
+            const initialStagesData = useMemo(() => getInitialArrayData(DATA_URLS.stages), []);
+            const initialFxzpData = useMemo(() => getInitialArrayData(DATA_URLS.fxzp), []);
+            const [members, setMembers] = useState(initialMembers);
+            const [zxData, setZxData] = useState(initialZxData);
+            const [stagesData, setStagesData] = useState(initialStagesData);
+            const [fxzpData, setFxzpData] = useState(initialFxzpData);
             const [searchTerm, setSearchTerm] = useState(() => persistedUiState.searchTerm || '');
             const [selectedGroup, setSelectedGroup] = useState(() => persistedUiState.selectedGroup || 'ALL');
 
             const [sortBy, setSortBy] = useState(() => persistedUiState.sortBy || 'team');
             const [statusFilter, setStatusFilter] = useState(() => persistedUiState.statusFilter || 'ACTIVE');
 
-            const [isDataLoaded, setIsDataLoaded] = useState(false);
+            const [isDataLoaded, setIsDataLoaded] = useState(() => initialMembers.length > 0);
             const [selectedMember, setSelectedMember] = useState(null);
 
             const [activeTab, setActiveTab] = useState(() => persistedUiState.activeTab || 'members');
@@ -1139,30 +1190,20 @@
             const [albumTypeFilter, setAlbumTypeFilter] = useState(() => persistedUiState.albumTypeFilter || 'ALL');
             const [fxzpError, setFxzpError] = useState(null);
             const [currentLyricSong, setCurrentLyricSong] = useState(null);
-            const [datasetStatus, setDatasetStatus] = useState({
-                members: { status: 'loading', count: 0, error: '' },
-                elections: { status: 'loading', count: 0, error: '' },
-                stages: { status: 'loading', count: 0, error: '' },
-                albums: { status: 'loading', count: 0, error: '' }
-            });
+            const deferredSearchTerm = useDeferredValue(searchTerm);
+            const deferredElectionSearch = useDeferredValue(electionSearch);
+            const deferredStageSearch = useDeferredValue(stageSearch);
+            const deferredAlbumSearch = useDeferredValue(albumSearch);
+            const [datasetStatus, setDatasetStatus] = useState(() => ({
+                members: initialMembers.length > 0 ? { status: 'success', count: initialMembers.length, error: '' } : { status: 'loading', count: 0, error: '' },
+                elections: initialZxData.length > 0 ? { status: 'success', count: initialZxData.length, error: '' } : { status: 'loading', count: 0, error: '' },
+                stages: initialStagesData.length > 0 ? { status: 'success', count: initialStagesData.length, error: '' } : { status: 'loading', count: 0, error: '' },
+                albums: initialFxzpData.length > 0 ? { status: 'success', count: initialFxzpData.length, error: '' } : { status: 'loading', count: 0, error: '' }
+            }));
 
-            const [isDarkMode, setIsDarkMode] = useState(() => {
-                if (typeof window !== 'undefined') {
-                    const docTheme = window.document.documentElement.getAttribute('data-theme');
-                    if (docTheme) {
-                        return docTheme === 'dark';
-                    }
-                    const settingsApi = getDesktopSettingsApi();
-                    const storedTheme = settingsApi && typeof settingsApi.getSettingValueSync === 'function'
-                        ? settingsApi.getSettingValueSync('theme', '')
-                        : localStorage.getItem('theme');
-                    return storedTheme === 'dark' ||
-                        (!storedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches);
-                }
-                return false;
-            });
+            const [isDarkMode, setIsDarkMode] = useState(resolveInitialDarkMode);
 
-            useEffect(() => {
+            useLayoutEffect(() => {
                 const root = document.getElementById('database-root') || window.document.documentElement;
                 if (isDarkMode) {
                     root.classList.add('dark');
@@ -1182,30 +1223,7 @@
                 return () => observer.disconnect();
             }, []);
 
-            useEffect(() => {
-                const nextState = {
-                    activeTab,
-                    searchTerm,
-                    selectedGroup,
-                    sortBy,
-                    statusFilter,
-                    selectedEdition,
-                    electionSearch,
-                    stageSearch,
-                    stageGroupFilter,
-                    stageTeamFilter,
-                    albumSearch,
-                    albumGroupFilter,
-                    albumTypeFilter
-                };
-                const cacheApi = getDesktopCacheApi();
-                if (cacheApi && typeof cacheApi.setCacheValueSync === 'function') {
-                    cacheApi.setCacheValueSync(DATABASE_UI_STATE_KEY, nextState);
-                    localStorage.removeItem(DATABASE_UI_STATE_KEY);
-                } else {
-                    localStorage.setItem(DATABASE_UI_STATE_KEY, JSON.stringify(nextState));
-                }
-            }, [
+            const currentUiState = {
                 activeTab,
                 searchTerm,
                 selectedGroup,
@@ -1219,141 +1237,161 @@
                 albumSearch,
                 albumGroupFilter,
                 albumTypeFilter
-            ]);
+            };
+            const currentUiStateJson = JSON.stringify(currentUiState);
+            const lastSavedUiStateRef = useRef(currentUiStateJson);
+            const pendingUiStateRef = useRef(null);
+            const flushPendingUiState = () => {
+                const pending = pendingUiStateRef.current;
+                if (!pending || pending.json === lastSavedUiStateRef.current) return;
+                pendingUiStateRef.current = null;
+                const cacheApi = getDesktopCacheApi();
+                if (cacheApi && typeof cacheApi.setCacheValueSync === 'function') {
+                    cacheApi.setCacheValueSync(DATABASE_UI_STATE_KEY, pending.state);
+                    localStorage.removeItem(DATABASE_UI_STATE_KEY);
+                } else {
+                    localStorage.setItem(DATABASE_UI_STATE_KEY, pending.json);
+                }
+                lastSavedUiStateRef.current = pending.json;
+            };
+
+            useEffect(() => {
+                if (currentUiStateJson === lastSavedUiStateRef.current) {
+                    pendingUiStateRef.current = null;
+                    return undefined;
+                }
+                pendingUiStateRef.current = { state: currentUiState, json: currentUiStateJson };
+                const timer = setTimeout(flushPendingUiState, 350);
+                return () => clearTimeout(timer);
+            }, [currentUiStateJson]);
+
+            useEffect(() => () => flushPendingUiState(), []);
+
+            const fetchDatabaseJson = async (url) => {
+                if (window.YayaDataSync) return window.YayaDataSync.read(url, {
+                    validate: data => url === DATA_URLS.members
+                        ? Array.isArray(data) ? data.length > 0 : Array.isArray(data?.roomId) && data.roomId.length > 0
+                        : Array.isArray(data)
+                });
+                const res = await fetch(url);
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                return res.json();
+            };
+
+            const updateDatasetStatus = (key, updater) => {
+                setDatasetStatus((prev) => ({
+                    ...prev,
+                    [key]: updater(prev[key])
+                }));
+            };
 
             useEffect(() => {
                 let cancelled = false;
-
-                const setStatus = (key, patch) => {
-                    if (cancelled) return;
-                    setDatasetStatus((prev) => ({
-                        ...prev,
-                        [key]: {
-                            ...prev[key],
-                            ...patch
-                        }
-                    }));
+                const applyMembers = (next) => {
+                    setMembers(next);
+                    setIsDataLoaded(true);
+                    updateDatasetStatus('members', () => ({ status: 'success', count: next.length, error: '' }));
                 };
-
-                const fetchJson = async (url) => {
-                    if (window.YayaDataSync) return window.YayaDataSync.read(url, {
-                        validate: data => url === DATA_URLS.members
-                            ? Array.isArray(data) ? data.length > 0 : Array.isArray(data?.roomId) && data.roomId.length > 0
-                            : Array.isArray(data)
-                    });
-                    const res = await fetch(url);
-                    if (!res.ok) {
-                        throw new Error(`HTTP ${res.status}`);
-                    }
-                    return res.json();
-                };
-
-                const loadMembers = async () => {
-                    try {
-                        setStatus('members', { status: 'loading', error: '' });
-                        const data = await fetchJson(DATA_URLS.members);
-                        const membersData = Array.isArray(data) ? data : (data.roomId || []);
-                        if (!Array.isArray(membersData)) {
-                            throw new Error(t('成员数据格式不正确'));
-                        }
-                        if (cancelled) return;
-                        setMembers(membersData);
-                        setIsDataLoaded(true);
-                        setStatus('members', { status: 'success', count: membersData.length, error: '' });
-                    } catch (err) {
-                        console.error("Failed to fetch members data:", err);
-                        if (cancelled) return;
-                        setIsDataLoaded(true);
-                        setStatus('members', { status: 'error', error: err.message || t('加载失败'), count: 0 });
-                    }
-                };
-
-                const loadElections = async () => {
-                    try {
-                        setStatus('elections', { status: 'loading', error: '' });
-                        const data = await fetchJson(DATA_URLS.zx);
-                        if (!Array.isArray(data)) {
-                            throw new Error(t('总选数据格式不正确'));
-                        }
-                        if (cancelled) return;
-                        setZxData(data);
-                        const uniqueEditions = [...new Set(data.map(item => item.届数).filter(Boolean))];
-                        if (!persistedUiState.selectedEdition && uniqueEditions.length > 0) {
-                            uniqueEditions.sort((a, b) => parseInt(b) - parseInt(a));
-                            setSelectedEdition(uniqueEditions[0]);
-                        }
-                        setStatus('elections', { status: 'success', count: data.length, error: '' });
-                    } catch (err) {
-                        console.error("Failed to fetch election data:", err);
-                        if (cancelled) return;
-                        setStatus('elections', { status: 'error', error: err.message || t('加载失败'), count: 0 });
-                    }
-                };
-
-                const loadStages = async () => {
-                    try {
-                        setStatus('stages', { status: 'loading', error: '' });
-                        const data = await fetchJson(DATA_URLS.stages);
-                        if (!Array.isArray(data)) {
-                            throw new Error(t('公演数据格式不正确'));
-                        }
-                        if (cancelled) return;
-                        setStagesData(data);
-                        setStatus('stages', { status: 'success', count: data.length, error: '' });
-                    } catch (err) {
-                        console.error("Failed to fetch stages data:", err);
-                        if (cancelled) return;
-                        setStatus('stages', { status: 'error', error: err.message || t('加载失败'), count: 0 });
-                    }
-                };
-
-                const loadAlbums = async () => {
-                    try {
-                        setStatus('albums', { status: 'loading', error: '' });
-                        const data = await fetchJson(DATA_URLS.fxzp);
-                        if (!Array.isArray(data)) {
-                            throw new Error(t('发行作品数据格式不正确'));
-                        }
-                        if (cancelled) return;
-                        setFxzpData(data);
-                        setFxzpError(null);
-                        setStatus('albums', { status: 'success', count: data.length, error: '' });
-                    } catch (err) {
-                        console.error("Failed to fetch albums data:", err);
-                        if (cancelled) return;
-                        setFxzpError(err.message);
-                        setStatus('albums', { status: 'error', error: err.message || t('加载失败'), count: 0 });
-                    }
-                };
-
                 const subscriptions = [];
                 if (window.YayaDataSync) {
-                    const updateStatus = (key, data) => setStatus(key, { status: 'success', count: data.length, error: '' });
                     subscriptions.push(window.YayaDataSync.subscribe(DATA_URLS.members, data => {
                         if (cancelled) return;
-                        const next = Array.isArray(data) ? data : data.roomId;
-                        setMembers(next);
-                        setIsDataLoaded(true);
-                        updateStatus('members', next);
+                        const next = extractMembersList(data);
+                        applyMembers(next);
                         setSelectedMember(current => current ? next.find(member => current.id != null
                             ? String(member.id) === String(current.id)
                             : member.ownerName === current.ownerName && member.groupName === current.groupName) || current : current);
                     }));
-                    for (const [url, key, setter] of [[DATA_URLS.zx, 'elections', setZxData], [DATA_URLS.stages, 'stages', setStagesData], [DATA_URLS.fxzp, 'albums', setFxzpData]]) {
-                        if (key !== activeTab) continue;
-                        subscriptions.push(window.YayaDataSync.subscribe(url, data => {
-                            if (cancelled) return;
-                            setter(data);
-                            updateStatus(key, data);
-                            if (key === 'albums') setFxzpError(null);
-                        }));
-                    }
                 }
-                loadMembers();
-                if (activeTab === 'elections') loadElections();
-                if (activeTab === 'stages') loadStages();
-                if (activeTab === 'albums') loadAlbums();
+                (async () => {
+                    try {
+                        updateDatasetStatus('members', current => current.count > 0 ? current : { ...current, status: 'loading', error: '' });
+                        const data = await fetchDatabaseJson(DATA_URLS.members);
+                        if (!Array.isArray(data) && !Array.isArray(data?.roomId)) {
+                            throw new Error(t('成员数据格式不正确'));
+                        }
+                        if (cancelled) return;
+                        applyMembers(extractMembersList(data));
+                    } catch (err) {
+                        console.error("Failed to fetch members data:", err);
+                        if (cancelled) return;
+                        setIsDataLoaded(true);
+                        updateDatasetStatus('members', current => current.count > 0
+                            ? current
+                            : { status: 'error', error: err.message || t('加载失败'), count: 0 });
+                    }
+                })();
+                return () => {
+                    cancelled = true;
+                    subscriptions.forEach(unsubscribe => unsubscribe());
+                };
+            }, []);
 
+            useEffect(() => {
+                const tabConfigs = {
+                    elections: {
+                        url: DATA_URLS.zx,
+                        invalidMessage: '总选数据格式不正确',
+                        logLabel: 'Failed to fetch election data:',
+                        apply: (data) => {
+                            setZxData(data);
+                            const uniqueEditions = [...new Set(data.map(item => item.届数).filter(Boolean))];
+                            if (!persistedUiState.selectedEdition && uniqueEditions.length > 0) {
+                                uniqueEditions.sort((a, b) => parseInt(b) - parseInt(a));
+                                setSelectedEdition(uniqueEditions[0]);
+                            }
+                        }
+                    },
+                    stages: {
+                        url: DATA_URLS.stages,
+                        invalidMessage: '公演数据格式不正确',
+                        logLabel: 'Failed to fetch stages data:',
+                        apply: setStagesData
+                    },
+                    albums: {
+                        url: DATA_URLS.fxzp,
+                        invalidMessage: '发行作品数据格式不正确',
+                        logLabel: 'Failed to fetch albums data:',
+                        apply: (data) => {
+                            setFxzpData(data);
+                            setFxzpError(null);
+                        },
+                        onError: (err) => setFxzpError(err.message)
+                    }
+                };
+                const config = tabConfigs[activeTab];
+                if (!config) return undefined;
+                let cancelled = false;
+                const subscriptions = [];
+                if (window.YayaDataSync) {
+                    subscriptions.push(window.YayaDataSync.subscribe(config.url, data => {
+                        if (cancelled) return;
+                        config.apply(data);
+                        updateDatasetStatus(activeTab, () => ({ status: 'success', count: data.length, error: '' }));
+                    }));
+                }
+                (async () => {
+                    try {
+                        updateDatasetStatus(activeTab, current => current.count > 0 ? current : { ...current, status: 'loading', error: '' });
+                        const data = await fetchDatabaseJson(config.url);
+                        if (!Array.isArray(data)) {
+                            throw new Error(t(config.invalidMessage));
+                        }
+                        if (cancelled) return;
+                        config.apply(data);
+                        updateDatasetStatus(activeTab, () => ({ status: 'success', count: data.length, error: '' }));
+                    } catch (err) {
+                        console.error(config.logLabel, err);
+                        if (cancelled) return;
+                        updateDatasetStatus(activeTab, current => {
+                            if (current.count > 0) return current;
+                            config.onError?.(err);
+                            return { status: 'error', error: err.message || t('加载失败'), count: 0 };
+                        });
+                    }
+                })();
                 return () => {
                     cancelled = true;
                     subscriptions.forEach(unsubscribe => unsubscribe());
@@ -1438,18 +1476,19 @@
 
 
             const categorizedMembers = useMemo(() => {
+                const rawSearch = deferredSearchTerm.toLowerCase();
+                const normalizedSearch = rawSearch.replace(/\s+/g, '');
                 const filtered = members.filter(member => {
-                    const normalizedSearch = searchTerm.toLowerCase().replace(/\s+/g, '');
                     const memberPinyin = member.pinyin || '';
                     const memberPinyinLower = memberPinyin.toLowerCase();
                     const memberPinyinJoined = memberPinyinLower.replace(/[\s_-]+/g, '');
                     const memberInitials = getPinyinInitials(memberPinyin);
-                    const matchesSearch = (
-                        member.ownerName?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        memberPinyinLower.includes(searchTerm.toLowerCase()) ||
+                    const matchesSearch = !rawSearch || (
+                        member.ownerName?.toLowerCase().includes(rawSearch) ||
+                        memberPinyinLower.includes(rawSearch) ||
                         memberPinyinJoined.includes(normalizedSearch) ||
                         memberInitials.includes(normalizedSearch) ||
-                        member.periodName?.toLowerCase().includes(searchTerm.toLowerCase())
+                        member.periodName?.toLowerCase().includes(rawSearch)
                     );
                     const matchesGroup = selectedGroup === 'ALL' || member.groupName === selectedGroup;
                     const isActive = checkIsActive(member);
@@ -1493,7 +1532,7 @@
                         subGroups: subKeys.map(key => ({ name: key, members: grouping[group][key] }))
                     };
                 });
-            }, [members, searchTerm, selectedGroup, sortBy, statusFilter]);
+            }, [members, deferredSearchTerm, selectedGroup, sortBy, statusFilter]);
 
             const { regularElectionData, newcomerElectionData, electionName, isSearchResult } = useMemo(() => {
                 const regular = [];
@@ -1502,15 +1541,15 @@
                 let isSearch = false;
 
                 let filtered = [];
-                if (electionSearch.trim()) {
+                if (deferredElectionSearch.trim()) {
                     isSearch = true;
                     filtered = zxData.filter(item => matchesTextSearch([
                         item.成员,
                         item.队伍,
                         item.分团,
                         item.名称
-                    ], electionSearch));
-                    name = t('database.searchResult', { query: electionSearch });
+                    ], deferredElectionSearch));
+                    name = t('database.searchResult', { query: deferredElectionSearch });
                 } else {
                     filtered = zxData.filter(item => {
                         const matchEdition = item.届数 === selectedEdition;
@@ -1547,7 +1586,7 @@
                 }
 
                 return { regularElectionData: regular, newcomerElectionData: newcomer, electionName: name, isSearchResult: isSearch };
-            }, [zxData, selectedEdition, electionSearch, currentLocale]);
+            }, [zxData, selectedEdition, deferredElectionSearch, currentLocale]);
 
             const filteredStages = useMemo(() => {
                 const filtered = stagesData.filter(stage => {
@@ -1555,7 +1594,7 @@
                         stage.名称,
                         stage.队伍,
                         stage.分团
-                    ], stageSearch);
+                    ], deferredStageSearch);
                     const matchesGroup = stageGroupFilter === 'ALL' || stage.分团 === stageGroupFilter;
                     const matchesTeam = stageTeamFilter === 'ALL' || stage.队伍 === stageTeamFilter;
                     return matchesSearch && matchesGroup && matchesTeam;
@@ -1564,7 +1603,7 @@
                 return filtered.sort((a, b) => {
                     return parseStageDate(a.日期) - parseStageDate(b.日期);
                 });
-            }, [stagesData, stageSearch, stageGroupFilter, stageTeamFilter]);
+            }, [stagesData, deferredStageSearch, stageGroupFilter, stageTeamFilter]);
 
             const processedAlbums = useMemo(() => {
                 const filtered = fxzpData.filter(item => {
@@ -1573,7 +1612,7 @@
                         item.歌曲名,
                         item.分团,
                         item.类型
-                    ], albumSearch);
+                    ], deferredAlbumSearch);
                     const matchesGroup = albumGroupFilter === 'ALL' || item.分团 === albumGroupFilter;
                     const matchesType = albumTypeFilter === 'ALL' || item.类型 === albumTypeFilter;
                     return matchesSearch && matchesGroup && matchesType;
@@ -1612,7 +1651,7 @@
                 return result.sort((a, b) => {
                     return parseAlbumDate(a.发行日期) - parseAlbumDate(b.发行日期);
                 });
-            }, [fxzpData, albumSearch, albumGroupFilter, albumTypeFilter]);
+            }, [fxzpData, deferredAlbumSearch, albumGroupFilter, albumTypeFilter]);
 
             return (
                 <div className="db-app min-h-screen bg-gray-50 font-sans text-gray-900 transition-colors duration-300 dark:bg-gray-950 dark:text-gray-100 flex flex-col">
@@ -1690,7 +1729,7 @@
                                         detail={datasetStatus.members.error || t('请稍后重试')}
                                     />
                                 )}
-                                {datasetStatus.members.status !== 'loading' && datasetStatus.members.status !== 'error' && (
+                                {(members.length > 0 || (datasetStatus.members.status !== 'loading' && datasetStatus.members.status !== 'error')) && (
                                     <>
                                         <div className="bg-white rounded-xl shadow-xs border border-gray-200 p-4 mb-6 space-y-4 transition-colors duration-300 dark:bg-gray-900 dark:border-gray-800">
                                             <div className="flex flex-col lg:flex-row gap-4">
@@ -1734,13 +1773,13 @@
                                                 <div className="space-y-8 pl-0 md:pl-5">
                                                     {groupData.subGroups.map((subGroupData) => (
                                                         <div key={subGroupData.name}>
-                                                            <h3 className={`text-sm font-bold uppercase tracking-wider mb-3 flex items-center ${sortBy === 'team' ? getTeamStyle(subGroupData.name).split(' ')[0] : 'text-gray-500 dark:text-gray-400'}`}>
+                                                            <h3 className={`text-sm font-bold uppercase tracking-wider mb-3 flex items-center ${sortBy === 'team' ? getTeamHeadingColor(subGroupData.name) : 'text-gray-500 dark:text-gray-400'}`}>
                                                                 {sortBy === 'period' && <Calendar className="w-4 h-4 mr-2 text-gray-400 dark:text-gray-500" />}
                                                                 {t(subGroupData.name)}
                                                             </h3>
                                                             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3">
-                                                                {subGroupData.members.map(member => (
-                                                                    <MemberCard key={member.id || Math.random()} member={member} onClick={setSelectedMember} />
+                                                                {subGroupData.members.map((member, memberIndex) => (
+                                                                    <MemberCard key={member.id || `${member.groupName || ''}-${member.team || ''}-${member.ownerName || ''}-${memberIndex}`} member={member} onClick={setSelectedMember} />
                                                                 ))}
                                                             </div>
                                                         </div>
@@ -2038,9 +2077,13 @@
             if (!element) throw new Error('数据库挂载节点不存在');
             if (databaseRoot && databaseRootElement === element) return;
             unmountDatabaseApp();
+            const themeTarget = element.id === 'database-root' ? element : window.document.documentElement;
+            themeTarget.classList.toggle('dark', resolveInitialDarkMode());
             databaseRootElement = element;
             databaseRoot = createRoot(element);
-            databaseRoot.render(<App />);
+            flushSync(() => {
+                databaseRoot.render(<App />);
+            });
         }
         export function unmountDatabaseApp() {
             databaseRoot?.unmount();

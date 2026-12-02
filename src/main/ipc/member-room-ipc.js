@@ -33,9 +33,14 @@ function registerMemberRoomIpc() {
         success: true,
         disconnected: memberRoomService.disconnectMemberRoom(event.sender.id, payload.connectionId)
     }));
-    handleDesktop(ipcMain, 'send-member-room-message', (event, payload) => (
-        memberRoomService.sendMemberRoomMessage(event.sender.id, payload)
-    ));
+    handleDesktop(ipcMain, 'send-member-room-message', async (event, payload) => {
+        try {
+            return await memberRoomService.sendMemberRoomMessage(event.sender.id, payload);
+        } catch (error) {
+            if (!Number.isInteger(error?.code)) throw error;
+            return { success: false, code: error.code, msg: error.message };
+        }
+    });
     handleDesktop(ipcMain, 'delete-member-room-message', (event, payload) => (
         memberRoomService.deleteMemberRoomMessage(event.sender.id, payload)
     ));

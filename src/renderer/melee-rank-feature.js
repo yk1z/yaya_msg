@@ -14,6 +14,12 @@
     let member;
     let revision = 0;
     let searchRevision = 0;
+    let renderedKey = '';
+    let searchTimer = null;
+
+    function currentViewKey() {
+        return mode === 'week' ? `week:${weekId}` : `${mode}:${member?.id || ''}`;
+    }
 
     function validWeekId(value) {
         return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
@@ -172,9 +178,11 @@
             }
             return `<tr>${cells}<td class="week-score">${score}</td></tr>`;
         }).join('');
+        renderedKey = currentViewKey();
     }
 
     function showStatus(message, retry = false) {
+        if (message) renderedKey = '';
         view.message.hidden = !message;
         view.status.textContent = message;
         view.retry.hidden = !retry;
@@ -256,17 +264,23 @@
             showStatus('请选择成员');
             return;
         }
-        showStatus(`正在读取${labels[mode]}…`);
+        const loadingTimer = setTimeout(() => {
+            if (current()) showStatus(`正在读取${labels[mode]}…`);
+        }, 120);
         try {
             if (mode === 'week') await showWeekly(current);
             else if (mode === 'history') await showHistory(current, member);
             else await showContributions(current, member);
         } catch {
             if (current()) showStatus(`暂时无法读取${labels[mode]}`, true);
+        } finally {
+            clearTimeout(loadingTimer);
         }
     }
 
     function setMode(next) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
         mode = next;
         view.root.dataset.weekMode = mode;
         view.suggestions.hidden = true;
@@ -288,6 +302,8 @@
     }
 
     function selectMember(selection) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
         member = selection;
         view.input.value = selection.name;
         view.suggestions.hidden = true;
@@ -295,16 +311,23 @@
     }
 
     async function searchMembers(submit = false) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
         const query = view.input.value.trim();
         const request = ++searchRevision;
         if (member?.name === query) {
             if (submit) void refreshView();
             return;
         }
-        member = undefined;
-        void refreshView();
         view.suggestions.hidden = true;
-        if (!query) return;
+        if (!query) {
+            member = undefined;
+            if (mode !== 'week') void refreshView();
+            return;
+        }
+        if (submit) {
+            member = undefined;
+        }
         try {
             const matches = await findMembers(query);
             if (request !== searchRevision || mode === 'week' || view.input.value.trim() !== query) return;
@@ -388,7 +411,10 @@
             event.preventDefault();
             void searchMembers(true);
         });
-        view.input.addEventListener('input', () => void searchMembers());
+        view.input.addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => { void searchMembers(); }, 100);
+        });
         view.input.addEventListener('focus', () => {
             if (view.input.value && !member) void searchMembers();
         });
@@ -413,6 +439,8 @@
         });
         window.addEventListener('yaya:view-changed', event => {
             if (event.detail.view !== 'melee-rank') {
+                clearTimeout(searchTimer);
+                searchTimer = null;
                 revision++;
                 searchRevision++;
             }
@@ -424,8 +452,14 @@
             const root = document.getElementById('view-melee-rank');
             if (!root) return;
             mount(root);
+            setMode(mode);
+            return;
         }
-        setMode(mode);
+        view.root.dataset.weekMode = mode;
+        view.suggestions.hidden = true;
+        for (const tab of view.tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode));
+        if (renderedKey && renderedKey === currentViewKey() && !view.table.hidden) return;
+        void refreshView();
     };
 
     window.openMeleeWeekRank = function (rankId) {

@@ -3,6 +3,7 @@
         let memberDataLoadPromise = null;
         const MEMBER_DATA_URL = 'https://data.gnz.hk/members.json';
         const MEMBER_DATA_CACHE_KEY = 'yaya_member_data_cache_v1';
+        const desktopMemberDirectory = window.desktop?.memberDirectory;
 
         function showShield(status = '正在处理', detail = '') {
             const shield = document.getElementById('loading-shield');
@@ -114,7 +115,7 @@
             if (!normalized.length) return false;
             if (isMemberDataLoaded && JSON.stringify(normalized) === JSON.stringify(memberData)) return true;
 
-            rememberMessageRoomMembers(normalized);
+            if (!window.desktop?.memberDirectory) rememberMessageRoomMembers(normalized);
 
             memberData = normalized;
             window.memberData = normalized;
@@ -154,7 +155,8 @@
             if (JSON.stringify(previous) !== JSON.stringify(history)) writeRuntimeCacheValue(key, history);
         }
 
-        async function fetchMemberDataPayload() {
+        async function fetchMemberDataPayload(force = false) {
+            if (desktopMemberDirectory) return desktopMemberDirectory.load(force);
             if (window.YayaDataSync) {
                 return window.YayaDataSync.read(MEMBER_DATA_URL, {
                     force: true, validate: data => normalizeMemberDataPayload(data).length > 0
@@ -185,8 +187,8 @@
                 }
 
                 try {
-                    const data = await fetchMemberDataPayload();
-                    writeCachedMemberDataPayload(data);
+                    const data = await fetchMemberDataPayload(forceRefresh);
+                    if (!desktopMemberDirectory) writeCachedMemberDataPayload(data);
                     const allMembers = normalizeMemberDataPayload(data);
                     applyMemberDataList(allMembers);
                     if (statusSpan) statusSpan.innerText = window.YayaRendererUtils.t(`成员列表已更新 (${memberData.length}人)`);
@@ -227,7 +229,20 @@
                 applyMemberDataList(normalizeMemberDataPayload(data));
             }, { validate: data => normalizeMemberDataPayload(data).length > 0 });
         }
-        if (window.YayaDataSync) bindMemberDataSync();
+        if (desktopMemberDirectory) {
+            window.desktop.ipcRenderer.on('member-directory-updated', (_event, data) => {
+                applyMemberDataList(normalizeMemberDataPayload(data));
+            });
+            const checkMemberDirectory = () => {
+                if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+                void desktopMemberDirectory.check().catch(() => {});
+            };
+            for (const name of ['focus', 'online', 'pageshow', 'yaya:view-changed']) {
+                window.addEventListener(name, checkMemberDirectory);
+            }
+            document.addEventListener('visibilitychange', checkMemberDirectory);
+            setInterval(checkMemberDirectory, 180000);
+        } else if (window.YayaDataSync) bindMemberDataSync();
         else window.addEventListener('yaya:data-sync-ready', bindMemberDataSync, { once: true });
 
         const TEAM_COLORS = {

@@ -7,6 +7,7 @@
             createCustomVideoPlayer,
             fetchPocketAPI,
             getAdaptivePollDelay,
+            getAccountSessionGeneration = () => 0,
             getAppToken,
             getCurrentUserId,
             getOptimizedThumbUrl,
@@ -30,6 +31,7 @@
         let activeFollowedNextTime = 0;
         let isFollowedChatLoading = false;
         let followedChatRequestRevision = 0;
+        let followedChatModeRevision = 0;
 
         let followedAutoRefreshTimer = null;
         let followedAutoRefreshRunning = false;
@@ -38,22 +40,25 @@
         let activeFollowedMainChannel = '';
         let activeFollowedSmallChannel = '';
         let isFollowedSmallRoomMode = false;
+        let smallRoomReading = null;
+        let smallRoomGiftRecheckTimer = null;
         let followedStickToBottom = true;
         let followedUserScrollLockUntil = 0;
         let followedLastScrollTop = 0;
         let followedAutoScrollToken = 0;
         let followedPendingBottomTimer = null;
-        let followedBottomFollowCleanup = null;
+        let followedBottomFollow = null;
         let followedPendingHtml = '';
         let followedPendingCount = 0;
         let followedPendingMessageIds = new Set();
         const followedPendingAliasIds = new Set();
         const memberRoomRealtimeQueue = [];
         const memberRoomRecentMessages = new Map();
-        const memberRoomDeletedIds = new Set();
+        const memberRoomDeletedIdsByRoom = new Map();
         let memberRoomRealtimeFlushScheduled = false;
         let memberRoomFallbackTimer = null;
         let memberRoomReconnectTimer = null;
+        let memberRoomHistoryRefreshTimer = null;
         let memberRoomReconnectAttempt = 0;
         let memberRoomNeedsCatchup = false;
         const isDesktopRoom = Boolean(window.desktop?.platform && window.desktop.platform !== 'web');
@@ -68,10 +73,30 @@
         let followedUserProfileCurrentEntry = null;
         let followedProfileVideoCoverObserver = null;
         let followedProfileDynamicStatsObserver = null;
-        let followedPreviewMediaObserver = null;
+        const followedPreviewMediaObservers = new WeakMap();
+        const followedMessagesByAlias = new Map();
+        let followedAliasesByMessage = new WeakMap();
         const followedUserProfileHistory = [];
+        const FOLLOWED_SERVER_DETAIL_CACHE_LIMIT = 200;
         const followedServerDetailCache = new Map();
+
+        function setFollowedServerDetailCache(key, value) {
+            followedServerDetailCache.delete(key);
+            followedServerDetailCache.set(key, value);
+            while (followedServerDetailCache.size > FOLLOWED_SERVER_DETAIL_CACHE_LIMIT) {
+                followedServerDetailCache.delete(followedServerDetailCache.keys().next().value);
+            }
+        }
+        const FOLLOWED_DYNAMIC_STATS_CACHE_LIMIT = 500;
         const followedProfileDynamicStatsCache = new Map();
+
+        function setFollowedProfileDynamicStatsCache(key, value) {
+            followedProfileDynamicStatsCache.delete(key);
+            followedProfileDynamicStatsCache.set(key, value);
+            while (followedProfileDynamicStatsCache.size > FOLLOWED_DYNAMIC_STATS_CACHE_LIMIT) {
+                followedProfileDynamicStatsCache.delete(followedProfileDynamicStatsCache.keys().next().value);
+            }
+        }
         const followedProfileDynamicStatsRequests = new Map();
         const followedProfileDynamicCommentStateMap = new Map();
         const FOLLOWED_CHAT_REQUEST_TIMEOUT_MS = 20000;
@@ -84,10 +109,11 @@
         let memberRoomAccountName = '';
         let memberRoomTargetServer = '';
         let memberRoomTargetChannel = '';
+        let memberRoomPostingOnly = false;
         let memberRoomConnectPromise = null;
         let memberRoomComposerReconnectPromise = null;
         let memberRoomConnectionGeneration = 0;
-        let memberRoomComposerSending = false;
+        let memberRoomComposerSending = null;
         let memberRoomReplyTarget = null;
         let memberRoomContextMenu = null;
         const memberRoomMessageActions = new Map();
@@ -98,14 +124,19 @@
         const FOLLOWED_ROOM_SNAPSHOT_MAX_MESSAGES = 120;
         const FOLLOWED_ROOM_SNAPSHOT_TTL = 2 * 60 * 1000;
 
-        function followedRoomSnapshotKey() {
-            return JSON.stringify([String(activeFollowedServer || ''), String(activeFollowedChannel || ''), isFollowedChatAllMode]);
+        function memberRoomKey(serverId, channelId) {
+            return JSON.stringify([String(serverId || ''), String(channelId || '')]);
+        }
+
+        function followedRoomSnapshotKey(serverId = activeFollowedServer, channelId = activeFollowedChannel, allMessages = isFollowedChatAllMode) {
+            return JSON.stringify([String(serverId || ''), String(channelId || ''), allMessages]);
         }
 
         function syncFollowedRoomSnapshotAccount() {
             const account = String(getAppToken() || '');
             if (account !== followedRoomSnapshotAccount) {
                 followedRoomSnapshots.clear();
+                memberRoomDeletedIdsByRoom.clear();
                 renderedFollowedRoom = null;
                 followedRoomSnapshotAccount = account;
             }
@@ -113,7 +144,7 @@
         }
 
         function saveFollowedRoomSnapshot() {
-            if (!isDesktopRoom) return;
+            if (!isDesktopRoom || smallRoomReading) return;
             const account = syncFollowedRoomSnapshotAccount();
             const box = document.getElementById('followed-chat-messages');
             if (!account || !box || !renderedFollowedRoom
@@ -135,15 +166,14 @@
         }
 
         function prepareFollowedRoomMessages() {
-            followedPreviewMediaObserver?.disconnect();
             const box = document.getElementById('followed-chat-messages');
+            syncFollowedRoomSnapshotAccount();
             if (!isDesktopRoom) {
                 box.style.transition = 'opacity 0.2s';
                 box.style.opacity = '0.4';
                 box.style.pointerEvents = 'none';
                 return;
             }
-            syncFollowedRoomSnapshotAccount();
             const key = followedRoomSnapshotKey();
             const snapshot = followedRoomSnapshots.get(key);
             followedRoomSnapshots.delete(key);
@@ -152,9 +182,10 @@
             box.style.transition = 'none';
             box.style.opacity = '1';
             box.style.pointerEvents = 'auto';
-            box.replaceChildren();
+            clearFollowedRoomMessages(box);
             if (snapshot && Date.now() - snapshot.updatedAt <= FOLLOWED_ROOM_SNAPSHOT_TTL) {
                 box.append(...snapshot.nodes);
+                indexFollowedMessageNodes(snapshot.nodes);
                 snapshot.actions.forEach((value, actionKey) => memberRoomMessageActions.set(actionKey, value));
                 activeFollowedNextTime = snapshot.nextTime;
                 renderedFollowedRoom = { key, signature: snapshot.signature, updatedAt: snapshot.updatedAt };
@@ -188,11 +219,15 @@
             if (previousAccount !== followedRoomSnapshotAccount) {
                 followedChatRequestRevision++;
                 isFollowedChatLoading = false;
+                clearTimeout(smallRoomGiftRecheckTimer);
+                smallRoomReading = null;
+                renderSmallRoomReading();
+                document.getElementById('small-room-answer')?.reset();
                 hideMemberRoomComposer();
                 activeFollowedChannel = '';
                 activeFollowedServer = '';
                 memberRoomMessageActions.clear();
-                document.getElementById('followed-chat-messages')?.replaceChildren();
+                clearFollowedRoomMessages(document.getElementById('followed-chat-messages'));
             }
         });
         const memberRoomGiftEffects = window.desktop?.platform && window.desktop.platform !== 'web'
@@ -255,8 +290,11 @@
             const elements = getMemberRoomComposerElements();
             if (!elements.form) return;
             elements.form.dataset.state = state;
+            const giftButton = elements.form.querySelector('.member-room-gift-toggle');
+            if (giftButton) giftButton.disabled = !hasFollowedRoomAccess();
             const connectedMessage = '已连接';
             if (elements.input) {
+                elements.input.disabled = false;
                 let inlineMessage = message || (state === 'connected'
                     ? connectedMessage
                     : (state === 'connecting' ? '正在连接成员房间' : '未连接'));
@@ -269,7 +307,7 @@
                 elements.input.setAttribute('aria-label', inlineMessage);
             }
             if (elements.button) {
-                elements.button.disabled = state !== 'connected' || memberRoomComposerSending;
+                elements.button.disabled = state !== 'connected' || Boolean(memberRoomComposerSending);
                 elements.button.textContent = memberRoomComposerSending ? '发送中' : '发送';
             }
         }
@@ -385,7 +423,7 @@
         }
 
         function openMemberRoomContextMenu(event, target) {
-            if (!isMemberRoomSendingAvailable()) return;
+            if (!isMemberRoomSendingAvailable() || !hasFollowedRoomAccess()) return;
             closeMemberRoomContextMenu();
             const isOwnMessage = isOwnMemberRoomMessage(target);
             const actions = [];
@@ -393,7 +431,16 @@
                 actions.push({ label: '回复', run: () => setMemberRoomReply(target) });
             }
             if (isOwnMessage && target.canDeleteEligible) {
-                actions.push({ label: '删除', danger: true, run: () => confirmDeleteMemberRoomMessage(target) });
+                const context = {
+                    token: getAppToken(),
+                    accountGeneration: getAccountSessionGeneration(),
+                    serverId: activeFollowedServer,
+                    channelId: activeFollowedChannel,
+                    requestRevision: followedChatRequestRevision,
+                    modeRevision: followedChatModeRevision,
+                    node: event.target.closest('.msg-item')
+                };
+                actions.push({ label: '删除', danger: true, run: () => confirmDeleteMemberRoomMessage(target, context) });
             }
             if (!actions.length) return;
             event.preventDefault();
@@ -420,34 +467,84 @@
             memberRoomContextMenu = menu;
         }
 
-        async function deleteActiveMemberRoomMessage(target) {
+        function getMemberRoomDeletedIds() {
+            if (followedRoomSnapshotAccount !== String(getAppToken() || '')) return undefined;
+            return memberRoomDeletedIdsByRoom.get(memberRoomKey(activeFollowedServer, activeFollowedChannel));
+        }
+
+        function rememberDeletedIds(deletedIds, aliases) {
+            for (const id of aliases) deletedIds.add(id);
+            while (deletedIds.size > 2000) deletedIds.delete(deletedIds.values().next().value);
+        }
+
+        function isDeletedMemberRoomMessage(aliases, deletedIds) {
+            if (!deletedIds?.size || !aliases.some(id => deletedIds.has(id))) return false;
+            rememberDeletedIds(deletedIds, aliases);
+            return true;
+        }
+
+        async function deleteActiveMemberRoomMessage(target, context) {
+            const { token, accountGeneration, serverId, channelId, requestRevision, node } = context;
+            const roomKey = memberRoomKey(serverId, channelId);
+            const sameAccount = () => token === getAppToken() && accountGeneration === getAccountSessionGeneration();
+            const sameRoom = () => memberRoomKey(activeFollowedServer, activeFollowedChannel) === roomKey;
+            const isCurrent = () => sameAccount() && sameRoom() && requestRevision === followedChatRequestRevision
+                && context.modeRevision === followedChatModeRevision;
+            if (!isCurrent()) throw new Error('当前房间已切换，请重新操作');
+            const ids = new Set([...(roomRealtime?.aliases(target) || []), ...readFollowedMessageAliases(node)]);
             const result = await invokeMemberRoomWithReconnect('delete-member-room-message', {
-                channelId: activeFollowedChannel,
+                channelId,
                 senderUserId: target.senderUserId,
                 msgIdClient: target.msgIdClient,
                 msgTime: target.msgTime
-            });
+            }, isCurrent);
+            if (!sameAccount()) return;
             if (!result?.success) throw new Error(result?.msg || '删除失败');
-            if (supportsMemberRoomRealtime && roomRealtime) {
-                const ids = roomRealtime.aliases(target);
-                ids.forEach(id => memberRoomDeletedIds.add(id));
-                while (memberRoomDeletedIds.size > 2000) memberRoomDeletedIds.delete(memberRoomDeletedIds.values().next().value);
-                memberRoomRecentMessages.forEach((record, key) => {
-                    if (roomRealtime.aliases(record).some(id => ids.includes(id))) memberRoomRecentMessages.delete(key);
+            readFollowedMessageAliases(node).forEach(id => ids.add(id));
+            const deletedIds = memberRoomDeletedIdsByRoom.get(roomKey) || new Set();
+            memberRoomDeletedIdsByRoom.delete(roomKey);
+            memberRoomDeletedIdsByRoom.set(roomKey, deletedIds);
+            if (memberRoomDeletedIdsByRoom.size > 32) {
+                memberRoomDeletedIdsByRoom.delete(memberRoomDeletedIdsByRoom.keys().next().value);
+            }
+            rememberDeletedIds(deletedIds, ids);
+
+            for (const allMessages of [false, true]) {
+                const snapshot = followedRoomSnapshots.get(followedRoomSnapshotKey(serverId, channelId, allMessages));
+                if (snapshot) snapshot.nodes = snapshot.nodes.filter(entry => {
+                    const aliases = readFollowedMessageAliases(entry);
+                    if (!isDeletedMemberRoomMessage(aliases, deletedIds)) return true;
+                    if (aliases.some(id => ids.has(id))) aliases.forEach(id => ids.add(id));
+                    snapshot.actions.delete(entry.dataset.messageKey);
+                    return false;
                 });
             }
-            document.querySelector(`.msg-item[data-message-key="${CSS.escape(target.messageKey)}"]`)?.remove();
-            memberRoomMessageActions.delete(target.messageKey);
+            if (!sameRoom()) return;
+
+            const matches = new Set();
+            for (const id of ids) {
+                for (const entry of followedMessagesByAlias.get(id) || []) {
+                    matches.add(entry);
+                    followedAliasesByMessage.get(entry)?.forEach(alias => ids.add(alias));
+                }
+            }
+            rememberDeletedIds(deletedIds, ids);
+            matches.forEach(removeFollowedMessageNode);
+            memberRoomRecentMessages.forEach((record, key) => {
+                if (isDeletedMemberRoomMessage(roomRealtime.aliases(record), deletedIds)) memberRoomRecentMessages.delete(key);
+            });
             showToast('消息已删除');
-            scheduleMemberRoomHistoryRefresh(activeFollowedServer, activeFollowedChannel, 350);
+            scheduleMemberRoomHistoryRefresh(serverId, channelId, 350);
         }
 
-        function confirmDeleteMemberRoomMessage(target) {
+        function confirmDeleteMemberRoomMessage(target, context) {
             const performDelete = async () => {
                 try {
-                    await deleteActiveMemberRoomMessage(target);
+                    await deleteActiveMemberRoomMessage(target, context);
                 } catch (error) {
-                    showToast(formatMemberRoomError(error, '删除失败'));
+                    if (context.token === getAppToken() && context.accountGeneration === getAccountSessionGeneration()) {
+                        showToast(formatMemberRoomError(error, '删除失败'));
+                    }
                 }
             };
             showConfirm('确定要删除这条消息吗？', () => { void performDelete(); });
@@ -456,10 +553,14 @@
         function formatMemberRoomError(error, fallback, options = {}) {
             const code = error?.code || error?.errorCode || error?.status;
             const rawMessage = String(error?.message || error?.msg || fallback || '操作失败').trim();
-            if (options.sending && (code === 403 || code === 406 || code === 414)) {
-                return `当前账号没有在这个房间发言的权限（${code}）`;
+            if (options.sending) {
+                switch (Number(code)) {
+                    case 403: return '云信拒绝了本次发言（403）';
+                    case 406: return '云信返回只读状态（406）';
+                    case 414: return '云信拒绝了本次发送的参数（414）';
+                }
             }
-            return code ? `${rawMessage}（${code}）` : rawMessage;
+            return code && !rawMessage.endsWith(`：${code}`) ? `${rawMessage}（${code}）` : rawMessage;
         }
 
         function isRetryableDesktopMemberRoomConnectionError(error) {
@@ -478,8 +579,11 @@
             memberRoomAccountName = '';
             memberRoomTargetServer = '';
             memberRoomTargetChannel = '';
+            memberRoomPostingOnly = false;
             clearMemberRoomReply();
             closeMemberRoomContextMenu();
+            clearTimeout(memberRoomHistoryRefreshTimer);
+            memberRoomHistoryRefreshTimer = null;
             memberRoomConnectPromise = null;
             memberRoomConnectionGeneration += 1;
             if (connectionId) {
@@ -488,8 +592,14 @@
         }
 
         function scheduleMemberRoomHistoryRefresh(serverId, channelId, delay = 500) {
-            setTimeout(() => {
-                if (String(activeFollowedServer || '') !== String(serverId || '')
+            if (!hasFollowedRoomAccess()) return;
+            const token = getAppToken();
+            const accountGeneration = getAccountSessionGeneration();
+            clearTimeout(memberRoomHistoryRefreshTimer);
+            memberRoomHistoryRefreshTimer = setTimeout(() => {
+                memberRoomHistoryRefreshTimer = null;
+                if (token !== getAppToken() || accountGeneration !== getAccountSessionGeneration()
+                    || String(activeFollowedServer || '') !== String(serverId || '')
                     || String(activeFollowedChannel || '') !== String(channelId || '')) return;
                 void loadFollowedChatPage(false, true);
             }, delay);
@@ -498,17 +608,18 @@
         function resetMemberRoomRealtime() {
             clearTimeout(memberRoomFallbackTimer);
             clearTimeout(memberRoomReconnectTimer);
+            clearTimeout(memberRoomHistoryRefreshTimer);
             memberRoomFallbackTimer = null;
             memberRoomReconnectTimer = null;
+            memberRoomHistoryRefreshTimer = null;
             memberRoomReconnectAttempt = 0;
             memberRoomNeedsCatchup = false;
             memberRoomRealtimeQueue.length = 0;
             memberRoomRecentMessages.clear();
-            memberRoomDeletedIds.clear();
         }
 
         function scheduleMemberRoomFallback(delay = 1000) {
-            if (!supportsMemberRoomRealtime || memberRoomFallbackTimer) return;
+            if (!supportsMemberRoomRealtime || memberRoomFallbackTimer || !hasFollowedRoomAccess()) return;
             const serverId = String(activeFollowedServer || '');
             const channelId = String(activeFollowedChannel || '');
             memberRoomFallbackTimer = setTimeout(() => {
@@ -537,7 +648,7 @@
 
         function flushMemberRoomRealtime() {
             memberRoomRealtimeFlushScheduled = false;
-            if (isFollowedChatLoading || !memberRoomRealtimeQueue.length
+            if ((!isDesktopRoom && isFollowedChatLoading) || !memberRoomRealtimeQueue.length
                 || document.getElementById('view-followed-rooms')?.style.display === 'none') return;
             const list = memberRoomRealtimeQueue.splice(0).filter(record => record.serverId === String(activeFollowedServer)
                 && record.channelId === String(activeFollowedChannel) && shouldShowMemberRoomRealtime(record) === true);
@@ -565,9 +676,8 @@
             if (!result.handled) return false;
             const record = result.record;
             if (!record) return true;
-            if (roomRealtime.aliases(record).some(id => memberRoomDeletedIds.has(id))) return true;
-            memberRoomRecentMessages.set(record.msgIdClient || record.msgIdServer, record);
-            while (memberRoomRecentMessages.size > 500) memberRoomRecentMessages.delete(memberRoomRecentMessages.keys().next().value);
+            if (isDeletedMemberRoomMessage(roomRealtime.aliases(record), getMemberRoomDeletedIds())) return true;
+            rememberMemberRoomMessage(record);
             const visible = shouldShowMemberRoomRealtime(record);
             if (visible !== true) return visible !== null;
             if (memberRoomRealtimeQueue.length >= 500) {
@@ -591,23 +701,25 @@
                     || /连接已失效|重新连接/.test(String(error?.message || error?.msg || '')));
         }
 
-        async function invokeMemberRoomWithReconnect(channel, payload = {}) {
-            let connectionId = await ensureMemberRoomConnection();
+        async function invokeMemberRoomWithReconnect(channel, payload = {}, isCurrent = () => true) {
+            const invoke = connectionId => {
+                if (!isCurrent()) throw new Error('当前房间已切换，请重新操作');
+                return ipcRenderer.invoke(channel, { ...payload, connectionId });
+            };
+            const connectionId = await ensureMemberRoomConnection();
             try {
-                return await ipcRenderer.invoke(channel, { ...payload, connectionId });
+                return await invoke(connectionId);
             } catch (error) {
-                if (!isExpiredWebMemberRoomConnection(error)) throw error;
+                if (!isExpiredWebMemberRoomConnection(error) || !isCurrent()) throw error;
                 memberRoomConnected = false;
                 memberRoomConnectionId = '';
                 memberRoomConnectPromise = null;
-                connectionId = await ensureMemberRoomConnection();
-                return ipcRenderer.invoke(channel, { ...payload, connectionId });
+                return invoke(await ensureMemberRoomConnection());
             }
         }
 
-        async function ensureMemberRoomConnection() {
+        async function ensureMemberRoomConnection({ retryRealtime = false } = {}) {
             if (!isMemberRoomSendingAvailable()) throw new Error('当前环境不支持成员房间发言');
-            const requestRevision = followedChatRequestRevision;
             const pocketToken = String(getAppToken() || '').trim();
             if (!pocketToken) {
                 await destroyMemberRoomConnections();
@@ -615,7 +727,9 @@
             }
             const serverId = String(activeFollowedServer || '');
             const channelId = String(activeFollowedChannel || '');
+            const roomView = smallRoomReading?.roomView;
             if (memberRoomConnected
+                && (!retryRealtime || !memberRoomPostingOnly)
                 && memberRoomTargetServer === serverId
                 && memberRoomTargetChannel === channelId) {
                 setMemberRoomComposerState('connected', '已连接');
@@ -625,10 +739,13 @@
                 && memberRoomTargetServer === serverId
                 && memberRoomTargetChannel === channelId) return memberRoomConnectPromise;
             if (memberRoomConnectionId || memberRoomConnectPromise) {
-                await destroyMemberRoomConnections();
+                const disconnected = destroyMemberRoomConnections();
+                const disconnectGeneration = memberRoomConnectionGeneration;
+                await disconnected;
+                if (disconnectGeneration !== memberRoomConnectionGeneration) throw new Error('成员房间连接已取消');
             }
 
-            if (requestRevision !== followedChatRequestRevision || pocketToken !== getAppToken()
+            if (pocketToken !== getAppToken()
                 || serverId !== String(activeFollowedServer || '')
                 || channelId !== String(activeFollowedChannel || '')) throw new Error('成员房间连接已取消');
 
@@ -656,6 +773,7 @@
                             connectionId,
                             serverId,
                             channelId,
+                            ...(roomView ? { roomView } : {}),
                             token: pocketToken
                         });
                         break;
@@ -674,6 +792,7 @@
                 const resolvedConnectionId = String(result.connectionId || result.sessionId || connectionId);
                 memberRoomConnectionId = resolvedConnectionId;
                 memberRoomConnected = true;
+                memberRoomPostingOnly = result.realtimeSubscribed === false;
                 memberRoomConnectedAt = Date.now();
                 memberRoomReconnectAttempt = 0;
                 if (supportsMemberRoomRealtime) scheduleFollowedRoomPoll?.();
@@ -704,12 +823,21 @@
                 }
                 throw error;
             }).finally(() => {
-                if (generation === memberRoomConnectionGeneration) memberRoomConnectPromise = null;
+                if (generation !== memberRoomConnectionGeneration) return;
+                memberRoomConnectPromise = null;
+                retrySmallRoomRealtimeAfterAccess();
             });
             return memberRoomConnectPromise;
         }
 
-        function activateMemberRoomComposer() {
+        function retrySmallRoomRealtimeAfterAccess() {
+            if (!smallRoomReading?.retryRealtimeAfterAccess || memberRoomConnectPromise || memberRoomComposerSending) return;
+            smallRoomReading.retryRealtimeAfterAccess = false;
+            if (memberRoomConnected && memberRoomPostingOnly) activateMemberRoomComposer({ retryRealtime: true });
+        }
+
+        function activateMemberRoomComposer({ retryRealtime = false } = {}) {
+            memberRoomComposerSending = null;
             memberRoomGifts?.close();
             memberRoomGiftEffects?.setRoom({ serverId: activeFollowedServer, channelId: activeFollowedChannel });
             const form = ensureMemberRoomComposer();
@@ -721,15 +849,18 @@
                 setMemberRoomComposerState('error', '当前房间缺少发送目标');
                 return;
             }
-            const requestRevision = followedChatRequestRevision;
-            void ensureMemberRoomConnection().catch(error => {
-                if (requestRevision !== followedChatRequestRevision) return;
+            const { serverId, channelId } = form.dataset;
+            const token = getAppToken();
+            void ensureMemberRoomConnection({ retryRealtime }).catch(error => {
+                if (form.style.display === 'none' || token !== getAppToken()
+                    || serverId !== String(activeFollowedServer || '') || channelId !== String(activeFollowedChannel || '')) return;
                 console.warn('[成员房间] QChat 连接失败:', formatMemberRoomError(error));
                 scheduleMemberRoomReconnect();
             });
         }
 
         function hideMemberRoomComposer() {
+            memberRoomComposerSending = null;
             if (isDesktopRoom) invalidateFollowedAutoScrollJobs();
             resetMemberRoomRealtime();
             if (supportsMemberRoomRealtime) {
@@ -748,30 +879,35 @@
 
         async function sendActiveMemberRoomMessage() {
             const elements = getMemberRoomComposerElements();
-            if (!elements.input || memberRoomComposerSending) return;
+            if (!elements.input || elements.form?.style.display === 'none' || memberRoomComposerSending
+                || (smallRoomReading && !memberRoomConnected)) return;
             const serverId = String(activeFollowedServer || '');
             const channelId = String(activeFollowedChannel || '');
-            const sendingRevision = followedChatRequestRevision;
+            const token = getAppToken();
+            const accountGeneration = getAccountSessionGeneration();
+            const text = elements.input.value;
+            const reply = memberRoomReplyTarget;
+            const sendRequest = { serverId, channelId, text };
+            const isCurrent = () => memberRoomComposerSending === sendRequest && token === getAppToken()
+                && accountGeneration === getAccountSessionGeneration() && serverId === String(activeFollowedServer || '')
+                && channelId === String(activeFollowedChannel || '') && elements.form?.style.display !== 'none';
+            memberRoomComposerSending = sendRequest;
             try {
-                memberRoomComposerSending = true;
                 setMemberRoomComposerState('connected', '正在发送');
                 const result = await invokeMemberRoomWithReconnect('send-member-room-message', {
-                    serverId,
-                    channelId,
-                    text: elements.input.value,
-                    reply: memberRoomReplyTarget ? {
-                        msgIdClient: memberRoomReplyTarget.msgIdClient,
-                        senderName: memberRoomReplyTarget.senderName,
-                        text: memberRoomReplyTarget.text,
-                        giftInfo: memberRoomReplyTarget.giftInfo || null
+                    ...sendRequest,
+                    reply: reply ? {
+                        msgIdClient: reply.msgIdClient,
+                        senderName: reply.senderName,
+                        text: reply.text,
+                        giftInfo: reply.giftInfo || null
                     } : null
-                });
-                if (!result?.success) throw new Error(result?.msg || '发送失败');
-                if (sendingRevision !== followedChatRequestRevision || serverId !== String(activeFollowedServer)
-                    || channelId !== String(activeFollowedChannel) || elements.form?.style.display === 'none') return;
-                elements.input.value = '';
-                clearMemberRoomReply();
-                setMemberRoomComposerState('connected', '已发送');
+                }, isCurrent);
+                if (!result?.success) throw Object.assign(new Error(result?.msg || '发送失败'), { code: result?.code });
+                if (!isCurrent()) return;
+                if (elements.input.value === text) elements.input.value = '';
+                if (memberRoomReplyTarget === reply) clearMemberRoomReply();
+                setMemberRoomComposerState(memberRoomConnected ? 'connected' : 'disconnected', '已发送');
                 if (supportsMemberRoomRealtime && result.message) {
                     if (!receiveMemberRoomRealtime(result.message)) scheduleMemberRoomFallback();
                 } else {
@@ -779,17 +915,19 @@
                     scheduleMemberRoomHistoryRefresh(serverId, channelId, 1200);
                 }
             } catch (error) {
+                if (!isCurrent()) return;
                 if (/连接已失效|重新连接/.test(String(error?.message || error?.msg || ''))) {
                     memberRoomConnected = false;
                     memberRoomConnectionId = '';
                 }
                 const message = formatMemberRoomError(error, '发送失败', { sending: true });
                 setMemberRoomComposerState(memberRoomConnected ? 'connected' : 'error', message);
+                showToast(message);
             } finally {
-                memberRoomComposerSending = false;
-                const state = memberRoomConnected ? 'connected' : 'error';
-                const currentMessage = getMemberRoomComposerElements().input?.placeholder || '';
-                setMemberRoomComposerState(state, currentMessage);
+                const current = isCurrent();
+                if (memberRoomComposerSending === sendRequest) memberRoomComposerSending = null;
+                if (current) setMemberRoomComposerState(elements.form.dataset.state, elements.input.placeholder);
+                if (current) retrySmallRoomRealtimeAfterAccess();
             }
         }
 
@@ -797,6 +935,7 @@
             if (!payload.connectionId || payload.connectionId !== memberRoomConnectionId) return;
             if (payload.status === 'connected') {
                 memberRoomConnected = true;
+                if (typeof payload.realtimeSubscribed === 'boolean') memberRoomPostingOnly = !payload.realtimeSubscribed;
                 memberRoomConnectedAt = Date.now();
                 clearTimeout(memberRoomReconnectTimer);
                 memberRoomReconnectTimer = null;
@@ -822,7 +961,7 @@
         });
 
         ipcRenderer?.on?.('member-room-message', (_event, payload = {}) => {
-            if (!payload.connectionId || payload.connectionId !== memberRoomConnectionId) return;
+            if (memberRoomPostingOnly || !payload.connectionId || payload.connectionId !== memberRoomConnectionId) return;
             const serverId = payload.message?.serverId;
             const channelId = payload.message?.channelId;
             if (String(serverId || '') === String(activeFollowedServer || '')
@@ -1119,7 +1258,7 @@
 
         async function loadFollowedRoomEssence(requestRevision = followedChatRequestRevision) {
             const elements = getFollowedRoomEssenceElements();
-            if (!elements.panel) return;
+            if (!elements.panel || !hasFollowedRoomAccess()) return;
 
             const requestToken = ++followedRoomEssenceRequestRevision;
             const requestChannelId = String(activeFollowedChannel || '');
@@ -2336,7 +2475,7 @@
                 Object.entries(stats).forEach(([key, value]) => {
                     if (Number.isFinite(value) || (key === 'ctime' && value)) mergedStats[key] = value;
                 });
-                followedProfileDynamicStatsCache.set(normalizedPostId, mergedStats);
+                setFollowedProfileDynamicStatsCache(normalizedPostId, mergedStats);
                 return mergedStats;
             })().finally(() => followedProfileDynamicStatsRequests.delete(normalizedPostId));
             followedProfileDynamicStatsRequests.set(normalizedPostId, request);
@@ -2431,7 +2570,7 @@
             const normalizedPostId = String(postId || '').trim();
             const cached = followedProfileDynamicStatsCache.get(normalizedPostId) || {};
             cached.commentCount = Math.max(0, number);
-            followedProfileDynamicStatsCache.set(normalizedPostId, cached);
+            setFollowedProfileDynamicStatsCache(normalizedPostId, cached);
             updateFollowedProfileDynamicStats(normalizedPostId, cached);
         }
 
@@ -2646,7 +2785,7 @@
                     const ctime = item.ctime || cached.ctime || '';
                     const needsStats = item.postId && (!Number.isFinite(viewCount) || !Number.isFinite(likeCount) || !Number.isFinite(commentCount) || !ctime);
                     if (item.postId && !needsStats) {
-                        followedProfileDynamicStatsCache.set(String(item.postId), { viewCount, likeCount, commentCount, ctime });
+                        setFollowedProfileDynamicStatsCache(String(item.postId), { viewCount, likeCount, commentCount, ctime });
                     }
                     return `
                     <div class="followed-pocket-dynamic-card" ${item.postId ? `id="followed-profile-dynamic-card-${escapeFollowedHtml(item.postId)}" data-followed-dynamic-post-id="${escapeFollowedHtml(item.postId)}" ${needsStats ? 'data-needs-stats="1"' : ''}` : ''}>
@@ -3631,8 +3770,8 @@
         function invalidateFollowedAutoScrollJobs() {
             followedAutoScrollToken += 1;
             resetFollowedPendingBottomTimer();
-            followedBottomFollowCleanup?.();
-            followedBottomFollowCleanup = null;
+            followedBottomFollow?.cleanup();
+            followedBottomFollow = null;
         }
 
         function getFollowedNewMessageNotice() {
@@ -3663,29 +3802,69 @@
             updateFollowedPendingNotice();
         }
 
-        function collectFollowedRenderedMessageIds(container, includePending = false) {
-            const ids = new Set();
-
-            if (container) {
-                container.querySelectorAll('.msg-item').forEach(el => {
-                    if (el.dataset.msgid) ids.add(String(el.dataset.msgid));
-                    if (supportsMemberRoomRealtime && el.dataset.messageAliases) {
-                        try { JSON.parse(el.dataset.messageAliases).forEach(id => ids.add(String(id))); } catch (_) {}
-                    }
-                });
+        function indexFollowedMessageAliases(node, aliases) {
+            let indexed = followedAliasesByMessage.get(node);
+            if (!indexed) {
+                indexed = new Set();
+                followedAliasesByMessage.set(node, indexed);
             }
-
-            if (includePending) {
-                followedPendingMessageIds.forEach(id => ids.add(String(id)));
-                followedPendingAliasIds.forEach(id => ids.add(String(id)));
+            for (const value of aliases) {
+                if (!value) continue;
+                const id = String(value);
+                if (indexed.has(id)) continue;
+                indexed.add(id);
+                if (!followedMessagesByAlias.has(id)) followedMessagesByAlias.set(id, new Set());
+                followedMessagesByAlias.get(id).add(node);
             }
+            return indexed;
+        }
 
-            return ids;
+        function readFollowedMessageAliases(node) {
+            if (!node?.classList?.contains('msg-item')) return [];
+            const aliases = node.dataset.msgid ? [node.dataset.msgid] : [];
+            if (supportsMemberRoomRealtime && node.dataset.messageAliases) {
+                try { aliases.push(...JSON.parse(node.dataset.messageAliases)); } catch (_) {}
+            }
+            return aliases;
+        }
+
+        function indexFollowedMessageNodes(nodes) {
+            for (const node of nodes) {
+                const aliases = readFollowedMessageAliases(node);
+                if (aliases.length) indexFollowedMessageAliases(node, aliases);
+            }
+        }
+
+        function removeFollowedMessageNode(node) {
+            for (const id of followedAliasesByMessage.get(node) || []) {
+                const matches = followedMessagesByAlias.get(id);
+                matches?.delete(node);
+                if (matches?.size === 0) followedMessagesByAlias.delete(id);
+            }
+            followedAliasesByMessage.delete(node);
+            memberRoomMessageActions.delete(node.dataset.messageKey);
+            const container = node.parentElement;
+            const observer = followedPreviewMediaObservers.get(container);
+            if (observer) node.querySelectorAll('.preview-media-placeholder').forEach(el => observer.unobserve(el));
+            followedBottomFollow?.observer?.unobserve(node);
+            roomFlipUsers?.unobserve(container, node);
+            node.remove();
+        }
+
+        function clearFollowedRoomMessages(container) {
+            followedMessagesByAlias.clear();
+            followedAliasesByMessage = new WeakMap();
+            if (!container) return;
+            if (followedBottomFollow?.container === container) invalidateFollowedAutoScrollJobs();
+            followedPreviewMediaObservers.get(container)?.disconnect();
+            followedPreviewMediaObservers.delete(container);
+            roomFlipUsers?.reset(container);
+            container.replaceChildren();
         }
 
         function removeFollowedEmptyState(container) {
-            if (!container) return;
-            container.querySelectorAll('.empty-state').forEach(el => el.remove());
+            const first = container?.firstElementChild;
+            if (first?.classList.contains('empty-state')) first.remove();
         }
 
         function queueFollowedPendingBatch(batchHtml, messageIds, aliases = []) {
@@ -3700,9 +3879,9 @@
             updateFollowedPendingNotice();
         }
 
-        function hydrateFollowedPreviewMedia(container) {
-            roomFlipUsers?.observe(container);
+        function hydrateFollowedPreviewMedia(container, addedRows) {
             if (!container) return;
+            roomFlipUsers?.observe(container, addedRows);
 
             const hydrate = el => {
                 const type = el.getAttribute('data-type');
@@ -3718,21 +3897,28 @@
                 }
                 el.classList.remove('preview-media-placeholder');
             };
-            const placeholders = container.querySelectorAll('.preview-media-placeholder');
+            const placeholders = addedRows
+                ? addedRows.flatMap(row => [...row.querySelectorAll('.preview-media-placeholder')])
+                : [...container.querySelectorAll('.preview-media-placeholder')];
             if (isDesktopRoom && typeof IntersectionObserver === 'function') {
-                followedPreviewMediaObserver?.disconnect();
-                if (!placeholders.length) {
-                    followedPreviewMediaObserver = null;
-                    return;
+                let observer = followedPreviewMediaObservers.get(container);
+                if (!addedRows && observer) {
+                    observer.disconnect();
+                    followedPreviewMediaObservers.delete(container);
+                    observer = null;
                 }
-                followedPreviewMediaObserver = new IntersectionObserver(entries => {
-                    for (const entry of entries) {
-                        if (!entry.isIntersecting) continue;
-                        followedPreviewMediaObserver.unobserve(entry.target);
-                        if (container.contains(entry.target)) hydrate(entry.target);
-                    }
-                }, { root: container, rootMargin: '240px' });
-                placeholders.forEach(el => followedPreviewMediaObserver.observe(el));
+                if (!placeholders.length) return;
+                if (!observer) {
+                    observer = new IntersectionObserver(entries => {
+                        for (const entry of entries) {
+                            if (!entry.isIntersecting) continue;
+                            observer.unobserve(entry.target);
+                            if (container.contains(entry.target)) hydrate(entry.target);
+                        }
+                    }, { root: container, rootMargin: '240px' });
+                    followedPreviewMediaObservers.set(container, observer);
+                }
+                placeholders.forEach(el => observer.observe(el));
             } else placeholders.forEach(hydrate);
         }
 
@@ -3743,11 +3929,10 @@
             const messageItems = Array.from(container.querySelectorAll('.msg-item'));
             const anchorEl = messageItems.find(item => item.getBoundingClientRect().bottom > containerTop + 1)
                 || messageItems[0];
-            const messageId = anchorEl?.dataset?.msgid;
-            if (!anchorEl || !messageId) return null;
+            if (!anchorEl?.dataset.msgid) return null;
 
             return {
-                messageId: String(messageId),
+                node: anchorEl,
                 offsetTop: anchorEl.getBoundingClientRect().top - containerTop
             };
         }
@@ -3755,9 +3940,8 @@
         function restoreFollowedPrependAnchor(container, anchor) {
             if (!container || !anchor) return false;
 
-            const anchorEl = Array.from(container.querySelectorAll('.msg-item'))
-                .find(item => String(item.dataset.msgid || '') === anchor.messageId);
-            if (!anchorEl) return false;
+            const anchorEl = anchor.node;
+            if (anchorEl.parentElement !== container) return false;
 
             const containerTop = container.getBoundingClientRect().top;
             const currentOffsetTop = anchorEl.getBoundingClientRect().top - containerTop;
@@ -3806,15 +3990,27 @@
         }
 
         function followDesktopRoomBottom(msgBox) {
-            followedBottomFollowCleanup?.();
+            if (followedBottomFollow?.container === msgBox) {
+                followedBottomFollow.schedule();
+                return;
+            }
+            followedBottomFollow?.cleanup();
             resetFollowedPendingBottomTimer();
             const token = followedAutoScrollToken;
             let active = true;
+            let frame = null;
             let lastTop = msgBox.scrollTop;
             const snapToBottom = () => {
+                if (frame !== null) {
+                    window.cancelAnimationFrame(frame);
+                    frame = null;
+                }
                 if (!active || token !== followedAutoScrollToken) return;
                 msgBox.scrollTop = msgBox.scrollHeight;
                 lastTop = followedLastScrollTop = msgBox.scrollTop;
+            };
+            const schedule = () => {
+                if (active && frame === null) frame = window.requestAnimationFrame(snapToBottom);
             };
             const onScroll = () => {
                 const distance = msgBox.scrollHeight - msgBox.clientHeight - msgBox.scrollTop;
@@ -3833,10 +4029,16 @@
             const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(snapToBottom) : null;
             observer?.observe(msgBox);
             Array.from(msgBox.children).forEach(child => observer?.observe(child));
-            followedBottomFollowCleanup = () => {
-                active = false;
-                observer?.disconnect();
-                listeners.forEach(args => msgBox.removeEventListener(...args));
+            followedBottomFollow = {
+                container: msgBox,
+                observer,
+                schedule,
+                cleanup() {
+                    active = false;
+                    if (frame !== null) window.cancelAnimationFrame(frame);
+                    observer?.disconnect();
+                    listeners.forEach(args => msgBox.removeEventListener(...args));
+                }
             };
             snapToBottom();
         }
@@ -3854,9 +4056,16 @@
             removeFollowedEmptyState(msgBox);
 
             const fragment = document.createRange().createContextualFragment(followedPendingHtml);
-            msgBox.appendChild(fragment);
-            sortFollowedRoomMessages(msgBox);
-            hydrateFollowedPreviewMedia(msgBox);
+            const deletedIds = getMemberRoomDeletedIds();
+            if (deletedIds?.size) {
+                for (const node of [...fragment.children]) {
+                    if (isDeletedMemberRoomMessage(readFollowedMessageAliases(node), deletedIds)) {
+                        memberRoomMessageActions.delete(node.dataset.messageKey);
+                        node.remove();
+                    }
+                }
+            }
+            insertFollowedMessageBatch(msgBox, fragment);
             resetFollowedPendingMessages();
             scrollFollowedToBottom(msgBox, false);
         };
@@ -4028,7 +4237,7 @@
                     if (activeFollowedFallbackAvatarUrl) setFollowedChatAvatarUrl(activeFollowedFallbackAvatarUrl);
                     return;
                 }
-                followedServerDetailCache.set(requestServerId, res.content);
+                setFollowedServerDetailCache(requestServerId, res.content);
                 if (String(activeFollowedServer || '') === requestServerId) {
                     updateFollowedChatMetaFromDetail(res.content);
                 }
@@ -4071,21 +4280,200 @@
             }
         }
 
+        function hasFollowedRoomAccess() {
+            return !smallRoomReading || smallRoomReading.access === 'allowed';
+        }
+
+        function rememberMemberRoomMessage(record) {
+            memberRoomRecentMessages.set(record.msgIdClient || record.msgIdServer || record.msgId, record);
+            while (memberRoomRecentMessages.size > 500) memberRoomRecentMessages.delete(memberRoomRecentMessages.keys().next().value);
+        }
+
+        function onSmallRoomNotification(record) {
+            if (!smallRoomReading || hasFollowedRoomAccess() || !getAppToken()
+                || (memberRoomConnected && !memberRoomPostingOnly)
+                || followedRoomSnapshotAccount !== String(getAppToken())
+                || record.channelId !== String(activeFollowedChannel) || record.serverId !== String(activeFollowedServer)) return;
+            rememberMemberRoomMessage(record);
+            if (shouldShowMemberRoomRealtime(record) === true) renderFollowedChatMessages([record], { isAutoRefresh: true });
+        }
+
+        function onSubscribedSmallRoomMessage(message) {
+            if (smallRoomReading?.access !== 'allowed' || !followedRoomSnapshotAccount
+                || followedRoomSnapshotAccount !== String(getAppToken() || '')
+                || String(message.channelId) !== String(activeFollowedChannel)
+                || String(message.serverId) !== String(activeFollowedServer)) return;
+            receiveMemberRoomRealtime(message);
+        }
+
+        function updateSmallRoomPreview(preview) {
+            if (!smallRoomReading || hasFollowedRoomAccess() || !preview.text
+                || String(preview.channelId) !== String(activeFollowedChannel)
+                || (preview.serverId && String(preview.serverId) !== String(activeFollowedServer))
+                || !Number.isFinite(preview.time) || preview.time <= 0) return;
+            if (preview.time >= (smallRoomReading.preview?.time || 0)) smallRoomReading.preview = preview;
+            if (activeFollowedMemberId && preview.senderId === activeFollowedMemberId
+                && preview.time >= (smallRoomReading.memberPreview?.time || 0)) smallRoomReading.memberPreview = preview;
+            renderSmallRoomReading();
+        }
+
+        function renderSmallRoomReading() {
+            const panel = document.getElementById('small-room-reading');
+            if (!panel) return;
+            const reading = smallRoomReading;
+            const giftButton = document.querySelector('#followed-room-composer .member-room-gift-toggle');
+            if (giftButton) giftButton.disabled = !hasFollowedRoomAccess();
+            panel.hidden = !reading || (reading.access !== 'question' && !reading.message);
+            const preview = isFollowedChatAllMode ? reading?.preview : reading?.memberPreview;
+            const latest = document.getElementById('small-room-latest-preview');
+            const showPreview = preview && ['question', 'restricted'].includes(reading.access);
+            latest.hidden = !showPreview;
+            const previewText = showPreview ? `最新消息 · ${preview.text}` : '';
+            if (latest.textContent !== previewText) latest.textContent = previewText;
+            if (!reading) return;
+            const { access, submitting } = reading;
+            const answer = document.getElementById('small-room-answer');
+            document.getElementById('small-room-retry').hidden = access !== 'error'
+                && (access !== 'restricted' || reading.reason === 'gift');
+            answer.hidden = access !== 'question';
+            const question = document.getElementById('small-room-question');
+            question.hidden = answer.hidden;
+            question.textContent = reading.question || '';
+            const status = document.getElementById('small-room-reading-status');
+            const message = reading.message || '';
+            if (status.textContent !== message) status.textContent = message;
+            document.getElementById('small-room-answer-input').disabled = Boolean(submitting);
+            document.getElementById('small-room-answer-submit').disabled = Boolean(submitting);
+        }
+
+        function clearSmallRoomMessages() {
+            activeFollowedNextTime = 0;
+            renderedFollowedRoom = null;
+            followedStickToBottom = true;
+            followedUserScrollLockUntil = 0;
+            followedLastScrollTop = 0;
+            invalidateFollowedAutoScrollJobs();
+            resetFollowedPendingMessages();
+            memberRoomMessageActions.clear();
+            clearMemberRoomReply();
+            closeMemberRoomContextMenu();
+            resetFollowedRoomEssence();
+            const box = document.getElementById('followed-chat-messages');
+            clearFollowedRoomMessages(box);
+            box.style.opacity = '1';
+            box.style.pointerEvents = 'auto';
+        }
+
+        function scheduleSmallRoomGiftRecheck(reading) {
+            clearTimeout(smallRoomGiftRecheckTimer);
+            smallRoomGiftRecheckTimer = setTimeout(() => {
+                if (reading !== smallRoomReading || reading.access !== 'restricted' || reading.reason !== 'gift') return;
+                const roomView = document.getElementById('view-followed-rooms');
+                if (document.hidden || !roomView || roomView.hidden || roomView.style.display === 'none') {
+                    scheduleSmallRoomGiftRecheck(reading);
+                    return;
+                }
+                void checkSmallRoomReading(reading, { background: true });
+            }, 60_000);
+        }
+
+        async function checkSmallRoomReading(reading, { afterAnswer = false, background = false } = {}) {
+            if (reading !== smallRoomReading || reading.checking) return;
+            const token = getAppToken();
+            const channelId = activeFollowedChannel;
+            reading.checking = true;
+            clearTimeout(smallRoomGiftRecheckTimer);
+            if (!background) {
+                reading.access = 'checking';
+                reading.message = '';
+                renderSmallRoomReading();
+            }
+            let result = { msg: '请先登录口袋48账号' };
+            if (token) {
+                for (const delay of afterAnswer ? [0, 750, 2000] : [0]) {
+                    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+                    if (reading !== smallRoomReading || token !== getAppToken()) break;
+                    result = await ipcRenderer.invoke('fetch-room-reading-access', {
+                        token, channelId, roomView: reading.roomView, pa: window.getPA?.()
+                    }).catch(error => ({ msg: error.message }));
+                    if (!afterAnswer || (result?.success && ['allowed', 'restricted'].includes(result.access))) break;
+                }
+            }
+            reading.checking = false;
+            if (reading !== smallRoomReading || token !== getAppToken()) return;
+            const access = result?.success && ['allowed', 'question', 'restricted'].includes(result.access)
+                ? result.access : 'error';
+            if (background && access === 'error') {
+                scheduleSmallRoomGiftRecheck(reading);
+                return;
+            }
+            reading.access = access;
+            reading.reason = result?.reason;
+            reading.question = result?.question;
+            reading.questionId = result?.questionId;
+            if (reading.access === 'allowed') {
+                reading.message = '';
+                renderSmallRoomReading();
+                reading.retryRealtimeAfterAccess = true;
+                retrySmallRoomRealtimeAfterAccess();
+                startFollowedRoomMessages(followedChatRequestRevision);
+                return;
+            }
+            if (reading.access === 'restricted' || reading.access === 'error') {
+                reading.message = result?.msg || '无法核对小房间权限，请重试';
+            } else if (reading.access === 'question' && afterAnswer) {
+                reading.message = '暂未取得小房间权限，请重试。';
+            }
+            renderSmallRoomReading();
+            if (reading.access === 'restricted' && reading.reason === 'gift') scheduleSmallRoomGiftRecheck(reading);
+        }
+
+        async function submitSmallRoomAnswer(event) {
+            event.preventDefault();
+            const reading = smallRoomReading;
+            const input = document.getElementById('small-room-answer-input');
+            if (reading?.access !== 'question' || reading.submitting) return;
+            if (!input.value.trim()) {
+                showToast('请输入答案');
+                input.focus();
+                return;
+            }
+            const token = getAppToken();
+            reading.submitting = true;
+            reading.message = '正在验证答案';
+            renderSmallRoomReading();
+            const result = await ipcRenderer.invoke('verify-room-reading-answer', {
+                token, questionId: reading.questionId, answer: input.value, pa: window.getPA?.()
+            }).catch(error => ({ msg: error.message }));
+            if (reading !== smallRoomReading || token !== getAppToken()) return;
+            reading.submitting = false;
+            if (result?.success) {
+                event.target.reset();
+                await checkSmallRoomReading(reading, { afterAnswer: true });
+            } else {
+                reading.message = result?.msg || '答案未通过，请重试。';
+                renderSmallRoomReading();
+                input.focus();
+            }
+        }
+
         function openFollowedChat(ownerName, channelId, serverId, options = {}) {
             const composer = document.getElementById('followed-room-composer');
-            if (isDesktopRoom && followedRoomSnapshotAccount === String(getAppToken() || '')
-                && String(activeFollowedChannel) === String(channelId)
+            const initialRoomType = options?.roomType === 'small' ? 'small' : 'big';
+            const sameRoom = String(activeFollowedChannel) === String(channelId)
                 && String(activeFollowedServer) === String(serverId)
-                && composer && composer.style.display !== 'none'
+                && isFollowedSmallRoomMode === (initialRoomType === 'small');
+            if (isDesktopRoom && followedRoomSnapshotAccount === String(getAppToken() || '')
+                && sameRoom
                 && document.getElementById('view-followed-rooms')?.classList.contains('is-chat-open')
-                && (isFollowedChatLoading || renderedFollowedRoom)) return;
+                && (smallRoomReading || (composer && composer.style.display !== 'none'
+                    && (isFollowedChatLoading || renderedFollowedRoom)))) return;
             saveFollowedRoomSnapshot();
             resetMemberRoomRealtime();
             scheduleFollowedRoomPoll = null;
             const requestRevision = ++followedChatRequestRevision;
-            const refreshCycle = ++followedAutoRefreshCycle;
+            followedAutoRefreshCycle++;
             isFollowedChatLoading = false;
-            const initialRoomType = options?.roomType === 'small' ? 'small' : 'big';
             const mainChannelId = String(options?.mainChannelId || channelId || '');
             activeFollowedChannel = channelId;
             activeFollowedMainChannel = mainChannelId;
@@ -4095,12 +4483,18 @@
             activeFollowedMemberId = String(options?.memberId || '').trim();
             activeFollowedNextTime = 0;
             isFollowedSmallRoomMode = initialRoomType === 'small';
+            clearTimeout(smallRoomGiftRecheckTimer);
+            smallRoomReading = isDesktopRoom && isFollowedSmallRoomMode
+                ? { access: 'checking', roomView: crypto.randomUUID() } : null;
+            renderSmallRoomReading();
             if (typeof options?.allMessages === 'boolean') {
-                isFollowedChatAllMode = options.allMessages;
-                const modeButton = document.getElementById('btn-toggle-followed-mode');
-                if (modeButton) modeButton.innerText = window.YayaRendererUtils.t(isFollowedChatAllMode ? '全部消息' : '成员消息');
+                setFollowedChatMode(options.allMessages);
             }
-            activateMemberRoomComposer();
+            if (smallRoomReading) {
+                hideMemberRoomComposer();
+                const form = ensureMemberRoomComposer();
+                if (form) form.style.display = '';
+            }
             if (typeof window.syncWebRoomRoute === 'function') {
                 window.syncWebRoomRoute(channelId);
             }
@@ -4146,10 +4540,23 @@
             } else {
                 setFollowedChatAvatarUrl(activeFollowedServer ? '' : activeFollowedFallbackAvatarUrl);
             }
-            refreshFollowedRoomExtras(requestRevision);
+            if (smallRoomReading) {
+                syncFollowedRoomSnapshotAccount();
+                clearSmallRoomMessages();
+                document.getElementById('small-room-answer')?.reset();
+                activateMemberRoomComposer();
+                void checkSmallRoomReading(smallRoomReading);
+                return;
+            }
 
             prepareFollowedRoomMessages();
+            startFollowedRoomMessages(requestRevision);
+        }
 
+        function startFollowedRoomMessages(requestRevision) {
+            if (!smallRoomReading) activateMemberRoomComposer();
+            refreshFollowedRoomExtras(requestRevision);
+            const refreshCycle = followedAutoRefreshCycle;
             loadFollowedChatPage(false, false, requestRevision).finally(() => {
                 if (refreshCycle !== followedAutoRefreshCycle) return;
                 followedAutoRefreshEnabled = true;
@@ -4158,7 +4565,7 @@
                     if (!followedAutoRefreshEnabled || refreshCycle !== followedAutoRefreshCycle) return;
                     clearTimeout(followedAutoRefreshTimer);
                     followedAutoRefreshTimer = null;
-                    if (supportsMemberRoomRealtime && memberRoomConnected) return;
+                    if (supportsMemberRoomRealtime && memberRoomConnected && !memberRoomPostingOnly) return;
                     followedAutoRefreshTimer = setTimeout(runPoll, window.desktop?.platform === 'web'
                         ? Math.max(document.hidden ? 60000 : 15000, getAdaptivePollDelay()) : getAdaptivePollDelay());
                 };
@@ -4184,10 +4591,19 @@
                 scheduleFollowedRoomPoll = scheduleNext;
                 scheduleNext();
             });
-        };
+        }
 
         function backToFollowedRoomList(event) {
             if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+            if (smallRoomReading) {
+                clearTimeout(smallRoomGiftRecheckTimer);
+                smallRoomReading = null;
+                followedChatRequestRevision++;
+                isFollowedChatLoading = false;
+                renderSmallRoomReading();
+                document.getElementById('small-room-answer')?.reset();
+                clearSmallRoomMessages();
+            }
             hideMemberRoomComposer();
             const followedView = document.getElementById('view-followed-rooms');
             if (followedView) followedView.classList.remove('is-chat-open');
@@ -4262,14 +4678,27 @@
         }
 
         function toggleFollowedRoomType() {
-            if (isFollowedChatLoading || !activeFollowedName) return;
+            if (!activeFollowedName || (!isDesktopRoom && isFollowedChatLoading)) return;
+            const memberInfo = getMemberData().find(m => m.ownerName === activeFollowedName);
+            if (isDesktopRoom) {
+                const smallChannelId = activeFollowedSmallChannel || memberInfo?.smallChannelId || memberInfo?.yklzId;
+                const nextRoomType = isFollowedSmallRoomMode ? 'big' : 'small';
+                const nextChannel = nextRoomType === 'small' ? smallChannelId : activeFollowedMainChannel;
+                if (!nextChannel) {
+                    showToast(`未在数据中找到 ${activeFollowedName} 的小房间 ID`);
+                    return;
+                }
+                openFollowedChat(activeFollowedName, nextChannel, activeFollowedServer, {
+                    roomType: nextRoomType, mainChannelId: activeFollowedMainChannel, smallChannelId,
+                    memberId: activeFollowedMemberId, avatarUrl: activeFollowedFallbackAvatarUrl
+                });
+                return;
+            }
             saveFollowedRoomSnapshot();
             resetMemberRoomRealtime();
 
             followedChatRequestRevision += 1;
             isFollowedChatLoading = false;
-
-            const memberInfo = getMemberData().find(m => m.ownerName === activeFollowedName);
 
             if (!isFollowedSmallRoomMode) {
                 const smallRoomId = activeFollowedSmallChannel || memberInfo?.smallChannelId || memberInfo?.yklzId;
@@ -4323,13 +4752,13 @@
             invalidateFollowedAutoScrollJobs();
             resetFollowedPendingMessages();
             prepareFollowedRoomMessages();
-            if (!isDesktopRoom) document.getElementById('followed-chat-messages').replaceChildren();
+            if (!isDesktopRoom) clearFollowedRoomMessages(document.getElementById('followed-chat-messages'));
 
             loadFollowedChatPage(false);
         }
 
         function jumpToFullRoom() {
-            if (!activeFollowedChannel) return;
+            if (!activeFollowedChannel || !hasFollowedRoomAccess()) return;
             switchView('fetch');
             document.getElementById('member-search').value = activeFollowedName;
             document.getElementById('tool-channel').value = activeFollowedChannel;
@@ -4339,18 +4768,19 @@
 
         let isFollowedChatAllMode = false;
 
+        function setFollowedChatMode(allMessages) {
+            isFollowedChatAllMode = allMessages;
+            const button = document.getElementById('btn-toggle-followed-mode');
+            if (button) button.textContent = window.YayaRendererUtils.t(allMessages ? '全部消息' : '成员消息');
+        }
+
         function toggleFollowedChatMode() {
-            if (isFollowedChatLoading) return;
+            if (!activeFollowedChannel) return;
             saveFollowedRoomSnapshot();
+            setFollowedChatMode(!isFollowedChatAllMode);
+            followedChatModeRevision++;
+            isFollowedChatLoading = false;
             memberRoomRealtimeQueue.length = 0;
-
-            isFollowedChatAllMode = !isFollowedChatAllMode;
-            followedChatRequestRevision += 1;
-            const btn = document.getElementById('btn-toggle-followed-mode');
-
-            btn.innerText = window.YayaRendererUtils.t("切换中...");
-            btn.disabled = true;
-
             activeFollowedNextTime = 0;
             followedStickToBottom = true;
             followedUserScrollLockUntil = 0;
@@ -4359,11 +4789,14 @@
             resetFollowedPendingMessages();
             prepareFollowedRoomMessages();
 
-            loadFollowedChatPage(false).finally(() => {
-                btn.innerText = window.YayaRendererUtils.t(isFollowedChatAllMode ? "全部消息" : "成员消息");
-                btn.disabled = false;
-            });
-        };
+            if (!hasFollowedRoomAccess()) {
+                renderSmallRoomReading();
+                memberRoomRealtimeQueue.push(...memberRoomRecentMessages.values());
+                flushMemberRoomRealtime();
+                return;
+            }
+            void loadFollowedChatPage(false);
+        }
 
         function sortFollowedRoomMessages(container) {
             if (!supportsMemberRoomRealtime) return;
@@ -4378,13 +4811,30 @@
             });
         }
 
+        function insertFollowedMessageBatch(container, fragment, prepend = false) {
+            const rows = [...fragment.children];
+            const edge = prepend ? container.firstElementChild : container.lastElementChild;
+            const time = node => Number(node.dataset.msgtime || 0);
+            const sorted = rows.every((row, index) => index === 0 || time(rows[index - 1]) <= time(row));
+            const fitsEdge = !edge || !rows.length || (edge.classList.contains('msg-item') && (
+                prepend ? time(rows[rows.length - 1]) <= time(edge) : time(edge) <= time(rows[0])
+            ));
+            if (prepend) container.prepend(fragment);
+            else container.appendChild(fragment);
+            if (!sorted || !fitsEdge) sortFollowedRoomMessages(container);
+            indexFollowedMessageNodes(rows);
+            const bottomObserver = followedBottomFollow?.container === container ? followedBottomFollow.observer : null;
+            if (bottomObserver) rows.forEach(row => bottomObserver.observe(row));
+            hydrateFollowedPreviewMedia(container, rows);
+        }
+
         function renderFollowedChatMessages(list, { isLoadMore = false, isAutoRefresh = true, requestRevision = followedChatRequestRevision } = {}) {
             const msgBox = document.getElementById('followed-chat-messages');
             if (!msgBox || requestRevision !== followedChatRequestRevision) return;
             const oldScrollHeight = isLoadMore ? msgBox.scrollHeight : 0;
             const prependAnchor = isLoadMore ? captureFollowedPrependAnchor(msgBox) : null;
             if (!isLoadMore && !isAutoRefresh) {
-                msgBox.replaceChildren();
+                clearFollowedRoomMessages(msgBox);
                 memberRoomMessageActions.clear();
             }
             const oldBtn = document.getElementById('btn-load-more-followed');
@@ -4397,50 +4847,45 @@
             }
 
             const reversedList = [...list].reverse();
-            const existingIds = isAutoRefresh || isLoadMore
-                ? collectFollowedRenderedMessageIds(msgBox, true)
-                : new Set();
-            const renderedByAlias = new Map();
-            if (supportsMemberRoomRealtime && (isAutoRefresh || isLoadMore)) {
-                msgBox.querySelectorAll('.msg-item').forEach(node => {
-                    let aliases = [node.dataset.msgid];
-                    try { aliases.push(...JSON.parse(node.dataset.messageAliases || '[]')); } catch (_) {}
-                    aliases.forEach(id => { if (id) renderedByAlias.set(String(id), node); });
-                });
-            }
+            const batchIds = new Set();
+            const hasMessageId = id => batchIds.has(id) || followedMessagesByAlias.has(id)
+                || followedPendingMessageIds.has(id) || followedPendingAliasIds.has(id);
             const batchMessageIds = [];
             const batchAliases = [];
+            const deletedIds = getMemberRoomDeletedIds();
 
             const batchHtml = reversedList.map(m => {
                 if (window.desktop?.platform && window.desktop.platform !== 'web'
                     && window.YayaRendererFeatures.isMemberRoomGiftAnimation?.(m)) return '';
                 const msgId = m.msgIdClient || m.msgidClient || m.msgIdServer || m.msgId || m.msgTime;
                 const aliases = supportsMemberRoomRealtime && roomRealtime ? roomRealtime.aliases(m) : [String(msgId)];
-                if (supportsMemberRoomRealtime && aliases.some(id => memberRoomDeletedIds.has(id))) return '';
+                if (deletedIds?.size && isDeletedMemberRoomMessage([String(msgId), ...aliases], deletedIds)) return '';
                 const messageKey = `${String(msgId || 'message')}:${String(m.msgTime || '')}`;
 
-                if ((isAutoRefresh || isLoadMore) && (existingIds.has(String(msgId))
-                    || (supportsMemberRoomRealtime && aliases.some(id => existingIds.has(id))))) {
+                if ((isAutoRefresh || isLoadMore) && (hasMessageId(String(msgId))
+                    || (supportsMemberRoomRealtime && aliases.some(hasMessageId)))) {
                     if (supportsMemberRoomRealtime) {
-                        const matches = new Set(aliases.map(id => renderedByAlias.get(String(id))).filter(Boolean));
+                        const matches = new Set();
+                        for (const id of aliases) {
+                            for (const node of followedMessagesByAlias.get(id) || []) matches.add(node);
+                        }
                         matches.forEach(node => {
-                            let previous = [node.dataset.msgid];
-                            try { previous = JSON.parse(node.dataset.messageAliases || '[]').concat(previous); } catch (_) {}
-                            if (aliases.some(id => previous.includes(id))) {
-                                if (aliases.some(id => !previous.includes(id))) {
-                                    node.dataset.messageAliases = JSON.stringify([...new Set([...previous, ...aliases])]);
-                                }
-                                aliases.forEach(id => renderedByAlias.set(String(id), node));
+                            const previous = followedAliasesByMessage.get(node);
+                            if (aliases.some(id => !previous.has(id))) {
+                                node.dataset.messageAliases = JSON.stringify([...indexFollowedMessageAliases(node, aliases)]);
                             }
                         });
-                        aliases.forEach(id => { existingIds.add(id); followedPendingAliasIds.add(id); });
+                        aliases.forEach(id => {
+                            batchIds.add(id);
+                            if (!matches.size) followedPendingAliasIds.add(id);
+                        });
                     }
                     return '';
                 }
 
                 batchMessageIds.push(String(msgId));
                 batchAliases.push(...aliases);
-                if (supportsMemberRoomRealtime) aliases.forEach(id => existingIds.add(id));
+                if (supportsMemberRoomRealtime) aliases.forEach(id => batchIds.add(id));
 
                 let txt = '[不支持的消息格式]';
                 let isMember = false;
@@ -4756,18 +5201,14 @@
 
             if (isLoadMore) {
                 if (isDesktopRoom) invalidateFollowedAutoScrollJobs();
-                msgBox.prepend(fragment);
-                sortFollowedRoomMessages(msgBox);
-                if (isDesktopRoom) hydrateFollowedPreviewMedia(msgBox);
+                insertFollowedMessageBatch(msgBox, fragment, true);
                 if (!restoreFollowedPrependAnchor(msgBox, prependAnchor)) {
                     const newScrollTop = msgBox.scrollHeight - oldScrollHeight;
                     msgBox.scrollTop = newScrollTop <= 0 ? 1 : newScrollTop;
                     followedLastScrollTop = msgBox.scrollTop;
                 }
             } else {
-                msgBox.appendChild(fragment);
-                sortFollowedRoomMessages(msgBox);
-                if (isDesktopRoom) hydrateFollowedPreviewMedia(msgBox);
+                insertFollowedMessageBatch(msgBox, fragment);
                 if (shouldAutoScrollNow) {
                     scrollFollowedToBottom(msgBox, isAutoRefresh);
                 }
@@ -4777,11 +5218,10 @@
                 const oldTip = document.getElementById('btn-load-more-followed');
                 if (oldTip) oldTip.remove();
             }
-            if (!isDesktopRoom) hydrateFollowedPreviewMedia(msgBox);
         }
 
         async function loadFollowedChatPage(isLoadMore, isAutoRefresh = false, requestRevision = followedChatRequestRevision) {
-            if (requestRevision !== followedChatRequestRevision || isFollowedChatLoading) return;
+            if (!hasFollowedRoomAccess() || requestRevision !== followedChatRequestRevision || isFollowedChatLoading) return;
             isFollowedChatLoading = true;
 
             const msgBox = document.getElementById('followed-chat-messages');
@@ -4790,9 +5230,12 @@
             const requestServerId = activeFollowedServer;
             const requestChannelId = activeFollowedChannel;
             const requestFetchAll = isFollowedChatAllMode;
-            const isCurrentRequest = () => requestRevision === followedChatRequestRevision && token === getAppToken();
+            const modeRevision = followedChatModeRevision;
+            const isCurrentRequest = () => requestRevision === followedChatRequestRevision
+                && modeRevision === followedChatModeRevision && token === getAppToken();
             const cachedRoom = isDesktopRoom && !isLoadMore && !isAutoRefresh ? renderedFollowedRoom : null;
             let requestSucceeded = false;
+            let historyError = '';
 
             try {
                 const fetchNextTime = isDesktopRoom && !isLoadMore ? 0 : (isAutoRefresh ? 0 : activeFollowedNextTime);
@@ -4833,17 +5276,26 @@
                         renderedFollowedRoom = { key: followedRoomSnapshotKey(), signature, updatedAt: Date.now() };
                     }
                     requestSucceeded = true;
+                } else {
+                    historyError = res?.msg;
                 }
             } catch (e) {
                 if (isCurrentRequest()) {
                     console.error(e);
-                    if (!isAutoRefresh && !isLoadMore && !cachedRoom) {
+                    if (smallRoomReading) historyError = e?.message;
+                    else if (!isAutoRefresh && !isLoadMore && !cachedRoom) {
+                        clearFollowedRoomMessages(msgBox);
                         msgBox.innerHTML = '<div class="empty-state" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: var(--text-sub); font-size: 14px;">消息加载失败，请重新选择房间重试</div>';
                     }
                 }
             } finally {
                 if (isCurrentRequest()) {
                     isFollowedChatLoading = false;
+                    if (smallRoomReading && !isLoadMore) {
+                        smallRoomReading.message = requestSucceeded ? ''
+                            : (historyError ? `历史消息暂不可用（${historyError}）` : '历史消息暂不可用');
+                        renderSmallRoomReading();
+                    }
                     if (supportsMemberRoomRealtime && !isLoadMore && !requestSucceeded) scheduleMemberRoomFallback(2000);
                     if (supportsMemberRoomRealtime && !isAutoRefresh && !isLoadMore) {
                         memberRoomRecentMessages.forEach(record => memberRoomRealtimeQueue.push(record));
@@ -4858,7 +5310,7 @@
 
                     if (activeFollowedNextTime && msgBox.scrollTop < 100) {
                         window.requestAnimationFrame(() => {
-                            if (requestRevision !== followedChatRequestRevision
+                            if (!isCurrentRequest()
                                 || isFollowedChatLoading
                                 || !activeFollowedNextTime) return;
                             const currentMsgBox = document.getElementById('followed-chat-messages');
@@ -4870,6 +5322,18 @@
                 }
             }
         }
+
+        function bindSmallRoomReadingControls() {
+            document.getElementById('small-room-retry')?.addEventListener('click', () => {
+                if (smallRoomReading?.access === 'error' || (smallRoomReading?.access === 'restricted' && smallRoomReading.reason !== 'gift')) {
+                    void checkSmallRoomReading(smallRoomReading);
+                }
+            });
+            document.getElementById('small-room-answer')?.addEventListener('submit', submitSmallRoomAnswer);
+        }
+
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindSmallRoomReadingControls);
+        else bindSmallRoomReadingControls();
 
         document.addEventListener('DOMContentLoaded', () => {
             const roomView = document.getElementById('view-followed-rooms');
@@ -5002,6 +5466,9 @@
             flushFollowedPendingMessages,
             getActiveFollowedChannel,
             getActiveFollowedRoomWindowContext,
+            updateSmallRoomPreview,
+            onSmallRoomNotification,
+            onSubscribedSmallRoomMessage,
             jumpToFullRoom,
             loadFollowedChatPage,
             openFollowedChat,

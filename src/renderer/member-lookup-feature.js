@@ -8,6 +8,10 @@
             getMemberNameMap,
             getPinyinInitials
         } = deps;
+        let indexedMembers;
+        let indexedMemberCount = 0;
+        const membersById = new Map();
+        window.addEventListener?.('member-data-loaded', () => { indexedMembers = undefined; });
 
         function updateSearchSuggestions() {
             const datalist = document.getElementById('member-list-suggestions');
@@ -101,13 +105,19 @@
             addName(getBestNameMapForDisplay().get(id));
 
             const memberData = getMemberData();
-            if (Array.isArray(memberData) && memberData.length > 0) {
-                memberData.forEach(member => {
-                    const currentId = String(member.id || member.userId || '').trim();
-                    if (currentId && currentId === id) {
-                        getMemberLookupAliases(member).forEach(addName);
-                    }
-                });
+            if (Array.isArray(memberData) && (memberData !== indexedMembers || memberData.length !== indexedMemberCount)) {
+                indexedMembers = memberData;
+                indexedMemberCount = memberData.length;
+                membersById.clear();
+                for (const member of memberData) {
+                    const currentId = String(member?.id || member?.userId || '').trim();
+                    if (!currentId) continue;
+                    if (!membersById.has(currentId)) membersById.set(currentId, []);
+                    membersById.get(currentId).push(member);
+                }
+            }
+            for (const member of (Array.isArray(memberData) && membersById.get(id)) || []) {
+                getMemberLookupAliases(member).forEach(addName);
             }
 
             return Array.from(names);

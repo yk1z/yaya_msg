@@ -42,6 +42,7 @@ const invokeChannels = new Set([
     'get-room-voice-recognition-state',
     'get-room-voice-transcript',
     'load-live-gift-animation',
+    'load-member-directory',
     'message-index-analyze',
     'message-index-context',
     'message-index-get-all',
@@ -58,6 +59,7 @@ const invokeChannels = new Set([
     'pocket-social-login-start',
     'prepare-compat-vod',
     'read-live-gift-player-wasm',
+    'release-compat-vod',
     'resolve-bilibili-live',
     'save-export-jsonl',
     'save-room-radio-recording',
@@ -79,6 +81,7 @@ const invokeChannels = new Set([
 ]);
 
 const sendChannels = new Set([
+    'append-live-chat-diagnostics',
     'cancel-download',
     'clip-vod',
     'deep-link-ready',
@@ -98,6 +101,8 @@ const eventChannels = new Set([
     'app-update-download-progress',
     'danmu-download-reply',
     'deep-link-open',
+    'desktop-background-changed',
+    'desktop-theme-changed',
     'download-progress',
     'download-status',
     'live-danmaku-message',
@@ -106,6 +111,7 @@ const eventChannels = new Set([
     'live-recording-recovery',
     'live-start-message',
     'live-start-status',
+    'member-directory-updated',
     'member-room-message',
     'member-room-status',
     'message-index-updated',

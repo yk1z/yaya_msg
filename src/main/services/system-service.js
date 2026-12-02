@@ -1,19 +1,25 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
-const { execFile, execFileSync } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { pathToFileURL } = require('url');
 const axios = require('axios');
 const { BrowserWindow, dialog, nativeImage, Notification: ElectronNotification, screen, session, shell } = require('electron');
 const { ensureStoragePaths } = require('../../common/storage-paths');
 const { reportIgnoredError } = require('../../common/error-utils');
+const { safeFileName } = require('../../common/safe-file-name');
 const { getSettingValue } = require('./settings-service');
 
 const IMAGE_THUMB_CACHE_LIMIT_BYTES = 500 * 1024 * 1024;
+const IMAGE_THUMB_CLEANUP_MIN_INTERVAL_MS = 60_000;
+const IMAGE_THUMB_CLEANUP_WRITE_THRESHOLD = 32;
 const imageThumbInflight = new Map();
-const jsonlKeyCache = new Map();
+let imageThumbWritesSinceCleanup = 0;
+let imageThumbLastCleanupAt = 0;
+let imageThumbCleanupPromise = null;
 const activeDesktopToasts = [];
+let desktopToastSequence = 0;
 const DESKTOP_TOAST_WIDTH = 456;
 const DESKTOP_TOAST_HEIGHT = 126;
 const DESKTOP_TOAST_GAP = 10;
@@ -22,6 +28,7 @@ const DESKTOP_TOAST_DURATION_MS = 8000;
 const DESKTOP_TOAST_MAX_VISIBLE = 1;
 const activeNativeNotifications = new Set();
 let cachedForegroundFullscreenState = { checkedAt: 0, isForegroundFullscreen: false };
+let pendingForegroundFullscreenCheck = null;
 
 const WINDOWS_FULLSCREEN_CHECK_SCRIPT = String.raw`
 Add-Type -TypeDefinition @'
@@ -82,17 +89,24 @@ function runHiddenPowerShell(script, timeout = 1800) {
 async function getForegroundFullscreenState() {
     if (process.platform !== 'win32') return { isForegroundFullscreen: false };
     const now = Date.now();
-    if (now - cachedForegroundFullscreenState.checkedAt < 750) {
+    if (now - cachedForegroundFullscreenState.checkedAt < 2500) {
         return cachedForegroundFullscreenState;
     }
-
-    const output = await runHiddenPowerShell(WINDOWS_FULLSCREEN_CHECK_SCRIPT);
-    const [fullscreenFlag] = output.split('|');
-    cachedForegroundFullscreenState = {
-        checkedAt: Date.now(),
-        isForegroundFullscreen: fullscreenFlag === '1'
-    };
-    return cachedForegroundFullscreenState;
+    if (!pendingForegroundFullscreenCheck) {
+        pendingForegroundFullscreenCheck = runHiddenPowerShell(WINDOWS_FULLSCREEN_CHECK_SCRIPT)
+            .then((output) => {
+                const [fullscreenFlag] = output.split('|');
+                cachedForegroundFullscreenState = {
+                    checkedAt: Date.now(),
+                    isForegroundFullscreen: fullscreenFlag === '1'
+                };
+                return cachedForegroundFullscreenState;
+            })
+            .finally(() => {
+                pendingForegroundFullscreenCheck = null;
+            });
+    }
+    return pendingForegroundFullscreenCheck;
 }
 
 function getNativeWindowHandleNumber(window) {
@@ -129,17 +143,6 @@ function truncateNotificationText(value, maxLength) {
     const normalized = String(value || '').replace(/\s+/g, ' ').trim();
     if (normalized.length <= maxLength) return normalized;
     return `${normalized.slice(0, Math.max(1, maxLength - 1))}…`;
-}
-
-function getDesktopToastMemberKey(payload = {}, title = '') {
-    if (payload.kind === 'private-message') return `private:${String(payload.targetUserId || '').trim()}`;
-    return String(
-        payload.mainChannelId
-        || payload.memberId
-        || payload.memberName
-        || payload.channelId
-        || title
-    ).trim();
 }
 
 function getDesktopToastRenderPayload(title, body, avatarUrl, appIconDataUrl, theme) {
@@ -273,62 +276,7 @@ function showNativeLinuxNotification({ title, body, appIcon, payload, mainWindow
     }
 }
 
-async function showSystemNotification(payload = {}, mainWindow) {
-    if (!BrowserWindow || !screen) {
-        return { success: false, msg: '当前环境不支持桌面弹窗' };
-    }
-
-    const title = truncateNotificationText(payload.title || '牙牙消息', 80);
-    const body = truncateNotificationText(payload.body || '收到一条新消息', 220);
-    const appIcon = nativeImage.createFromPath(path.join(__dirname, '../../../icon.png'));
-    const appIconDataUrl = appIcon.isEmpty() ? '' : appIcon.toDataURL();
-    const rawAvatarUrl = String(payload.iconUrl || '').trim();
-    const theme = payload.theme === 'dark' ? 'dark' : 'light';
-    if (isWaylandSession()) {
-        const nativeResult = showNativeLinuxNotification({
-            title,
-            body,
-            appIcon,
-            payload,
-            mainWindow
-        });
-        if (nativeResult) return nativeResult;
-    }
-    const avatarUrl = /^(?:https?:\/\/|data:image\/)/i.test(rawAvatarUrl)
-        ? rawAvatarUrl
-        : appIconDataUrl;
-    const { isForegroundFullscreen } = await getForegroundFullscreenState();
-    const memberKey = getDesktopToastMemberKey(payload, title);
-    const existingEntry = activeDesktopToasts.find(entry => (
-        !entry.closing
-        && !entry.window.isDestroyed()
-    ));
-
-    if (existingEntry) {
-        const existingWindow = existingEntry.window;
-        existingEntry.memberKey = memberKey;
-        existingEntry.payload = payload;
-        existingEntry.title = title;
-        if (existingEntry.timer) clearTimeout(existingEntry.timer);
-        const renderPayload = getDesktopToastRenderPayload(title, body, avatarUrl, appIconDataUrl, theme);
-        try {
-            await existingWindow.webContents.executeJavaScript(`window.renderYayaNotification(${renderPayload})`);
-            existingWindow.setAlwaysOnTop(!isForegroundFullscreen, isForegroundFullscreen ? 'normal' : 'pop-up-menu');
-            if (isForegroundFullscreen) {
-                await placeToastBehindForegroundWindow(existingWindow);
-            } else {
-                existingWindow.showInactive();
-            }
-            existingEntry.timer = setTimeout(() => {
-                fadeOutDesktopToast(existingEntry);
-            }, DESKTOP_TOAST_DURATION_MS);
-            return { success: true, merged: true };
-        } catch (error) {
-            console.warn('[软件通知] 更新已有弹窗失败:', error.message);
-            if (!existingWindow.isDestroyed()) existingWindow.close();
-        }
-    }
-
+function createDesktopToast(mainWindow, isForegroundFullscreen) {
     const display = getDesktopToastDisplay(mainWindow);
     const workArea = display.workArea;
     const toastWindow = new BrowserWindow({
@@ -365,114 +313,102 @@ async function showSystemNotification(payload = {}, mainWindow) {
         timer: null,
         closeTimer: null,
         closing: false,
-        memberKey,
-        payload,
-        title
+        latest: null,
+        rendered: null,
+        loaded: Promise.resolve().then(() => toastWindow.loadFile(path.join(__dirname, '../notification-toast.html')))
     };
     activeDesktopToasts.push(entry);
     while (activeDesktopToasts.length > DESKTOP_TOAST_MAX_VISIBLE) {
-        const oldest = activeDesktopToasts.shift();
-        fadeOutDesktopToast(oldest);
+        fadeOutDesktopToast(activeDesktopToasts.shift());
     }
     repositionDesktopToasts(mainWindow);
 
     toastWindow.webContents.on('will-navigate', (event, url) => {
         if (!url.startsWith('yaya-notification://')) return;
         event.preventDefault();
-        if (url.startsWith('yaya-notification://open')) {
-            openDesktopToastTarget(entry.payload, entry.title, mainWindow);
+        entry.closing = true;
+        if (url.startsWith('yaya-notification://open') && entry.rendered) {
+            openDesktopToastTarget(entry.rendered.payload, entry.rendered.title, mainWindow);
         }
         if (!toastWindow.isDestroyed()) toastWindow.close();
     });
     toastWindow.on('closed', () => removeDesktopToast(toastWindow, mainWindow));
-    try {
-        await toastWindow.loadFile(path.join(__dirname, '../notification-toast.html'));
-        if (toastWindow.isDestroyed()) {
-            return { success: false, msg: '软件通知弹窗已关闭' };
-        }
-
-        const renderPayload = getDesktopToastRenderPayload(title, body, avatarUrl, appIconDataUrl, theme);
-        await toastWindow.webContents.executeJavaScript(`window.renderYayaNotification(${renderPayload})`);
-        if (isForegroundFullscreen) {
-            await placeToastBehindForegroundWindow(toastWindow);
-        } else {
-            toastWindow.showInactive();
-        }
-        entry.timer = setTimeout(() => {
-            fadeOutDesktopToast(entry);
-        }, DESKTOP_TOAST_DURATION_MS);
-        return { success: true };
-    } catch (error) {
-        console.warn('[软件通知] 弹窗加载失败:', error.message);
-        if (!toastWindow.isDestroyed()) toastWindow.close();
-        return { success: false, msg: '软件通知弹窗加载失败' };
-    }
+    return entry;
 }
 
-function normalizeIncomingEntries(entries) {
-    if (!Array.isArray(entries)) {
-        return [];
+async function showSystemNotification(payload = {}, mainWindow) {
+    if (!BrowserWindow || !screen) {
+        return { success: false, msg: '当前环境不支持桌面弹窗' };
     }
 
-    return entries
-        .filter((entry) => entry && entry.key)
-        .map((entry) => ({
-            ...entry,
-            key: String(entry.key),
-            sortTime: Number(entry.sortTime) || 0
-        }));
-}
-
-function loadExistingJsonlKeys(filePath) {
-    if (!fs.existsSync(filePath)) {
-        return new Set();
+    const title = truncateNotificationText(payload.title || '牙牙消息', 80);
+    const body = truncateNotificationText(payload.body || '收到一条新消息', 220);
+    const appIcon = nativeImage.createFromPath(path.join(__dirname, '../../../icon.png'));
+    const appIconDataUrl = appIcon.isEmpty() ? '' : appIcon.toDataURL();
+    const rawAvatarUrl = String(payload.iconUrl || '').trim();
+    const theme = payload.theme === 'dark' ? 'dark' : 'light';
+    if (isWaylandSession()) {
+        const nativeResult = showNativeLinuxNotification({
+            title,
+            body,
+            appIcon,
+            payload,
+            mainWindow
+        });
+        if (nativeResult) return nativeResult;
     }
+    const avatarUrl = /^(?:https?:\/\/|data:image\/)/i.test(rawAvatarUrl)
+        ? rawAvatarUrl
+        : appIconDataUrl;
+    const { isForegroundFullscreen } = await getForegroundFullscreenState();
+    const renderPayload = getDesktopToastRenderPayload(title, body, avatarUrl, appIconDataUrl, theme);
+    const update = { payload, title, sequence: ++desktopToastSequence };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (update.sequence !== desktopToastSequence) return { success: true, merged: true };
+        const existing = activeDesktopToasts.find(entry => !entry.closing && !entry.window.isDestroyed());
+        const entry = existing || createDesktopToast(mainWindow, isForegroundFullscreen);
+        const toastWindow = entry.window;
+        entry.latest = update;
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = null;
 
-    const stat = fs.statSync(filePath);
-    const cached = jsonlKeyCache.get(filePath);
-    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-        return new Set(cached.keys);
-    }
-
-    const keys = new Set();
-    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
-    for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
         try {
-            const record = JSON.parse(trimmed);
-            if (record && record.key) keys.add(String(record.key));
+            await entry.loaded;
+            if (entry.latest !== update) return { success: true, merged: true };
+            if (entry.closing) return { success: false, msg: '软件通知弹窗已关闭' };
+            if (toastWindow.isDestroyed()) continue;
+
+            const applied = await toastWindow.webContents.executeJavaScript(`window.renderYayaNotification(${renderPayload})`);
+            if (applied !== false && (!entry.rendered || entry.rendered.sequence < update.sequence)) entry.rendered = update;
+            if (entry.latest !== update) return { success: true, merged: true };
+            if (entry.closing) return { success: false, msg: '软件通知弹窗已关闭' };
+            if (toastWindow.isDestroyed()) continue;
+            if (applied === false) {
+                fadeOutDesktopToast(entry);
+                continue;
+            }
+            toastWindow.setAlwaysOnTop(!isForegroundFullscreen, isForegroundFullscreen ? 'normal' : 'pop-up-menu');
+            if (isForegroundFullscreen) {
+                await placeToastBehindForegroundWindow(toastWindow);
+            } else {
+                toastWindow.showInactive();
+            }
+            if (entry.latest === update && !entry.closing && !toastWindow.isDestroyed()) {
+                entry.timer = setTimeout(() => fadeOutDesktopToast(entry), DESKTOP_TOAST_DURATION_MS);
+            }
+            return existing ? { success: true, merged: true } : { success: true };
         } catch (error) {
-            console.warn(`[JSONL 跳过] 无法解析消息记录: ${filePath}`);
+            if (entry.latest !== update) return { success: true, merged: true };
+            if (entry.closing) return { success: false, msg: '软件通知弹窗已关闭' };
+            if (toastWindow.isDestroyed()) continue;
+            console.warn('[软件通知] 弹窗加载失败:', error.message);
+            toastWindow.close();
+            return { success: false, msg: '软件通知弹窗加载失败' };
         }
     }
-
-    jsonlKeyCache.set(filePath, {
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
-        keys
-    });
-    return new Set(keys);
+    return { success: false, msg: '软件通知弹窗已关闭' };
 }
 
-function fileEndsWithNewline(filePath) {
-    const size = fs.statSync(filePath).size;
-    if (size === 0) return true;
-
-    const descriptor = fs.openSync(filePath, 'r');
-    try {
-        const lastByte = Buffer.alloc(1);
-        fs.readSync(descriptor, lastByte, 0, 1, size - 1);
-        return lastByte[0] === 10 || lastByte[0] === 13;
-    } finally {
-        fs.closeSync(descriptor);
-    }
-}
-
-function safeFileName(value, fallback = '未命名成员') {
-    return String(value || fallback).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-        .trim().replace(/[. ]+$/, '') || fallback;
-}
 
 const MEDIA_DOWNLOAD_BYTE_LIMIT = 16 * 1024 * 1024;
 const MEDIA_DOWNLOAD_CHUNK_LIMIT = 1024 * 1024;
@@ -561,7 +497,7 @@ async function beginMediaDownload(owner, { contentLength, ...metadata } = {}) {
     const target = await resolveMediaDownload(metadata);
     const id = crypto.randomUUID();
     const partial = path.join(target.dir, `.yaya-${id}.part`);
-    const download = { id, owner, target, partial, size: 0, busy: false };
+    const download = { id, owner, target, partial, size: 0, busy: false, aborted: false };
     download.file = await fs.promises.open(partial, 'wx');
     if (owner.isDestroyed()) {
         await removePartialMedia(download);
@@ -579,7 +515,7 @@ async function beginMediaDownload(owner, { contentLength, ...metadata } = {}) {
 
 function findMediaDownload(owner, id) {
     const download = mediaDownloadSessions.get(id);
-    if (!download || download.owner !== owner || download.busy) throw new Error('下载会话无效或正在写入');
+    if (!download || download.owner !== owner || download.busy || download.aborted) throw new Error('下载会话无效或正在写入');
     return download;
 }
 
@@ -596,12 +532,17 @@ async function appendMediaDownload(owner, { id, bytes } = {}) {
     refreshMediaDownloadTimeout(download);
     try {
         await download.file.writeFile(bytes);
+        if (download.aborted) throw new Error('下载已取消');
         download.size += bytes.length;
     } catch (error) {
-        await abortMediaDownload(owner, { id });
+        if (!download.aborted) {
+            download.aborted = true;
+            disposeMediaDownload(download);
+        }
         throw error;
     } finally {
         download.busy = false;
+        if (download.aborted) await removePartialMedia(download);
     }
 }
 
@@ -627,7 +568,9 @@ async function finishMediaDownload(owner, { id } = {}) {
 async function abortMediaDownload(owner, { id } = {}) {
     const download = mediaDownloadSessions.get(id);
     if (!download || download.owner !== owner) return;
+    download.aborted = true;
     disposeMediaDownload(download);
+    if (download.busy) return;
     await removePartialMedia(download);
 }
 
@@ -701,17 +644,19 @@ function readCachedThumbnail(filePath) {
     return null;
 }
 
-function cleanupImageThumbnailCache(cacheDir) {
+async function cleanupImageThumbnailCache(cacheDir) {
     try {
-        if (!fs.existsSync(cacheDir)) return;
-
-        const entries = fs.readdirSync(cacheDir)
-            .filter(name => /\.jpg$/i.test(name))
-            .map((name) => {
-                const filePath = path.join(cacheDir, name);
-                const stat = fs.statSync(filePath);
+        const names = (await fs.promises.readdir(cacheDir)).filter(name => /\.jpg$/i.test(name));
+        const stats = await Promise.all(names.map(async (name) => {
+            const filePath = path.join(cacheDir, name);
+            try {
+                const stat = await fs.promises.stat(filePath);
                 return { filePath, size: stat.size, mtimeMs: stat.mtimeMs };
-            });
+            } catch {
+                return null;
+            }
+        }));
+        const entries = stats.filter(Boolean);
 
         let totalSize = entries.reduce((sum, entry) => sum + entry.size, 0);
         if (totalSize <= IMAGE_THUMB_CACHE_LIMIT_BYTES) return;
@@ -720,11 +665,26 @@ function cleanupImageThumbnailCache(cacheDir) {
         for (const entry of entries) {
             if (totalSize <= IMAGE_THUMB_CACHE_LIMIT_BYTES) break;
             try {
-                fs.unlinkSync(entry.filePath);
+                await fs.promises.unlink(entry.filePath);
                 totalSize -= entry.size;
             } catch (error) { reportIgnoredError(error, 'src/main/services/system-service.js'); }
         }
     } catch (error) { reportIgnoredError(error, 'src/main/services/system-service.js'); }
+}
+
+function scheduleImageThumbnailCleanup(cacheDir) {
+    imageThumbWritesSinceCleanup += 1;
+    const now = Date.now();
+    if (imageThumbCleanupPromise) return;
+    if (imageThumbWritesSinceCleanup < IMAGE_THUMB_CLEANUP_WRITE_THRESHOLD
+        && now - imageThumbLastCleanupAt < IMAGE_THUMB_CLEANUP_MIN_INTERVAL_MS) {
+        return;
+    }
+    imageThumbWritesSinceCleanup = 0;
+    imageThumbLastCleanupAt = now;
+    imageThumbCleanupPromise = cleanupImageThumbnailCache(cacheDir).finally(() => {
+        imageThumbCleanupPromise = null;
+    });
 }
 
 async function createCachedImageThumbnail({ url, width } = {}) {
@@ -745,7 +705,7 @@ async function createCachedImageThumbnail({ url, width } = {}) {
     }
 
     const promise = (async () => {
-        fs.mkdirSync(cacheDir, { recursive: true });
+        await fs.promises.mkdir(cacheDir, { recursive: true });
 
         const response = await axios.get(remoteUrl, {
             responseType: 'arraybuffer',
@@ -771,19 +731,18 @@ async function createCachedImageThumbnail({ url, width } = {}) {
             return { success: false, msg: '缩略图生成失败' };
         }
 
-        const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-        fs.writeFileSync(tempPath, bytes);
+        const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
         try {
-            fs.renameSync(tempPath, filePath);
+            await fs.promises.writeFile(tempPath, bytes);
+            await fs.promises.rename(tempPath, filePath);
         } catch (error) {
-            if (fs.existsSync(filePath)) {
-                fs.unlinkSync(tempPath);
-            } else {
+            await fs.promises.unlink(tempPath).catch(() => {});
+            if (!fs.existsSync(filePath)) {
                 throw error;
             }
         }
 
-        cleanupImageThumbnailCache(cacheDir);
+        scheduleImageThumbnailCleanup(cacheDir);
 
         return {
             success: true,
@@ -801,69 +760,6 @@ async function createCachedImageThumbnail({ url, width } = {}) {
     return promise;
 }
 
-function saveExportJsonl({ memberName, fileName, entries }) {
-    try {
-        const { htmlDir: baseDir } = ensureStoragePaths();
-        const safeMemberName = safeFileName(memberName, '未命名成员');
-        const memberDir = path.join(baseDir, safeMemberName);
-
-        if (!fs.existsSync(memberDir)) {
-            fs.mkdirSync(memberDir, { recursive: true });
-        }
-
-        const safeJsonlFileName = safeFileName(fileName || 'yaya_export.jsonl', 'yaya_export.jsonl')
-            .replace(/\.(?:html|jsonl|json)$/i, '') + '.jsonl';
-        const filePath = path.join(memberDir, safeJsonlFileName);
-        const incomingEntries = normalizeIncomingEntries(entries);
-        const existingKeys = loadExistingJsonlKeys(filePath);
-        const newEntries = [];
-
-        for (const entry of incomingEntries) {
-            if (existingKeys.has(entry.key)) continue;
-            existingKeys.add(entry.key);
-            newEntries.push(entry);
-        }
-
-        if (newEntries.length === 0) {
-            console.log(`[导出跳过] 没有新增消息: ${filePath}`);
-            return {
-                success: true,
-                changed: false,
-                path: filePath,
-                addedCount: 0,
-                totalCount: existingKeys.size
-            };
-        }
-
-        const jsonlContent = newEntries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
-        if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-            const prefix = fileEndsWithNewline(filePath) ? '' : '\n';
-            fs.appendFileSync(filePath, prefix + jsonlContent, 'utf8');
-        } else {
-            fs.writeFileSync(filePath, jsonlContent, 'utf8');
-        }
-        const updatedStat = fs.statSync(filePath);
-        jsonlKeyCache.set(filePath, {
-            size: updatedStat.size,
-            mtimeMs: updatedStat.mtimeMs,
-            keys: existingKeys
-        });
-        console.log(`[导出成功] ${filePath}`);
-        return {
-            success: true,
-            changed: true,
-            path: filePath,
-            addedCount: newEntries.length,
-            totalCount: existingKeys.size
-        };
-    } catch (error) {
-        console.error('[导出失败]', error);
-        return {
-            success: false,
-            msg: error.message
-        };
-    }
-}
 
 async function openDirectoryDialog(mainWindow) {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -927,11 +823,11 @@ async function checkIpForeign() {
     }
 }
 
-async function fetchGoogleInfo(port, sourceName) {
+async function fetchGoogleInfo(port, sourceName, host = '127.0.0.1') {
     try {
         const response = await axios.get('http://ip-api.com/json/?lang=zh-CN', {
             timeout: 5000,
-            proxy: { host: '127.0.0.1', port }
+            proxy: { host, port }
         });
 
         if (response.data && response.data.status === 'success') {
@@ -956,12 +852,13 @@ async function checkIpGoogle() {
     ];
     const googleTestUrl = 'http://www.google.com/generate_204';
 
-    const checkPort = async (port) => {
+    const checkPort = async (port, host = '127.0.0.1', signal) => {
         try {
             await axios.get(googleTestUrl, {
                 timeout: 1500,
-                proxy: { host: '127.0.0.1', port },
-                validateStatus: (status) => status === 204 || status === 200
+                proxy: { host, port },
+                validateStatus: (status) => status === 204 || status === 200,
+                ...(signal ? { signal } : {})
             });
 
             return port;
@@ -976,25 +873,34 @@ async function checkIpGoogle() {
         const proxyStr = await session.defaultSession.resolveProxy(googleTestUrl);
         const match = proxyStr.match(/PROXY\s+([^\s:]+):(\d+)/i);
         if (match) {
+            const host = match[1];
             const port = parseInt(match[2], 10);
-            const result = await checkPort(port);
-            if (result) {
-                return fetchGoogleInfo(port, '系统代理');
+            if (host && Number.isInteger(port) && port >= 1 && port <= 65535) {
+                const result = await checkPort(port, host);
+                if (result) {
+                    return fetchGoogleInfo(port, '系统代理', host);
+                }
             }
         }
     } catch (error) { reportIgnoredError(error, 'src/main/services/system-service.js'); }
 
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
     try {
-        const workingPort = await Promise.any(
-            commonPorts.map(async (port) => {
-                const result = await checkPort(port);
-                if (!result) {
-                    throw new Error('fail');
-                }
+        let workingPort;
+        try {
+            workingPort = await Promise.any(
+                commonPorts.map(async (port) => {
+                    const result = await checkPort(port, '127.0.0.1', controller?.signal);
+                    if (!result) {
+                        throw new Error('fail');
+                    }
 
-                return result;
-            })
-        );
+                    return result;
+                })
+            );
+        } finally {
+            controller?.abort();
+        }
 
         console.log(`[Google检测] 发现可用端口: ${workingPort}`);
         return fetchGoogleInfo(workingPort, `端口${workingPort}`);
@@ -1006,6 +912,10 @@ async function checkIpGoogle() {
         };
     }
 }
+
+const WINDOWS_POTPLAYER_CACHE_TTL_MS = 60_000;
+const ALLOWED_EXTERNAL_PLAYER_PROTOCOLS = new Set(['http:', 'https:', 'rtmp:', 'rtmps:', 'rtsp:', 'mms:', 'file:']);
+let windowsPotPlayerCache = { checkedAt: 0, paths: [] };
 
 function spawnDetached(command, args) {
     return new Promise((resolve, reject) => {
@@ -1031,6 +941,38 @@ function spawnDetached(command, args) {
     });
 }
 
+function execFileText(command, args, timeout = 3000) {
+    return new Promise((resolve, reject) => {
+        execFile(command, args, {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout
+        }, (error, stdout) => {
+            if (error) {
+                reject(error);
+                return;
+            }
+            resolve(String(stdout || ''));
+        });
+    });
+}
+
+function waitForExitSuccess(command, args, timeout = 5000) {
+    return new Promise((resolve, reject) => {
+        execFile(command, args, {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout
+        }, (error) => {
+            if (error) {
+                reject(error);
+                return;
+            }
+            resolve();
+        });
+    });
+}
+
 function stripWindowsCommandValue(value) {
     return String(value || '')
         .trim()
@@ -1040,21 +982,28 @@ function stripWindowsCommandValue(value) {
         .trim();
 }
 
-function queryRegistryDefaultValue(key) {
+function parseRegistryDefaultValue(output) {
+    const line = String(output || '').split(/\r?\n/).find(item => /\s+REG_\w+\s+/i.test(item));
+    if (!line) return '';
+    const parts = line.split(/\s+REG_\w+\s+/i);
+    return parts.length > 1 ? parts.slice(1).join(' ').trim() : '';
+}
+
+async function queryRegistryDefaultValue(key) {
     try {
-        const output = execFileSync('reg', ['query', key, '/ve'], {
-            encoding: 'utf8',
-            windowsHide: true
-        });
-        const line = output.split(/\r?\n/).find(item => /\sREG_\w+\s/.test(item));
-        if (!line) return '';
-        return line.replace(/^\s*\(Default\)\s+REG_\w+\s+/i, '').trim();
+        const output = await execFileText('reg', ['query', key, '/ve'], 3000);
+        return parseRegistryDefaultValue(output);
     } catch (error) {
         return '';
     }
 }
 
-function getRegisteredWindowsPotPlayerPaths() {
+async function getRegisteredWindowsPotPlayerPaths() {
+    const now = Date.now();
+    if (now - windowsPotPlayerCache.checkedAt < WINDOWS_POTPLAYER_CACHE_TTL_MS) {
+        return windowsPotPlayerCache.paths.filter(playerPath => fs.existsSync(playerPath));
+    }
+
     const registryKeys = [
         'HKCU\\Software\\Classes\\potplayer\\shell\\open\\command',
         'HKCR\\potplayer\\shell\\open\\command',
@@ -1064,14 +1013,17 @@ function getRegisteredWindowsPotPlayerPaths() {
         'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PotPlayerMini.exe'
     ];
 
-    return [...new Set(registryKeys
-        .map(key => stripWindowsCommandValue(queryRegistryDefaultValue(key)))
+    const values = await Promise.all(registryKeys.map(key => queryRegistryDefaultValue(key)));
+    const paths = [...new Set(values
+        .map(value => stripWindowsCommandValue(value))
         .filter(playerPath => playerPath && /\.exe$/i.test(playerPath) && fs.existsSync(playerPath)))];
+    windowsPotPlayerCache = { checkedAt: Date.now(), paths };
+    return paths;
 }
 
-function getExternalPlayerCandidates(mediaUrl) {
+async function getExternalPlayerCandidates(mediaUrl) {
     if (process.platform === 'win32') {
-        const registeredPlayers = getRegisteredWindowsPotPlayerPaths()
+        const registeredPlayers = (await getRegisteredWindowsPotPlayerPaths())
             .map(command => ({ command, args: [mediaUrl], needsPathCheck: true }));
         return [
             ...registeredPlayers,
@@ -1089,24 +1041,40 @@ function getExternalPlayerCandidates(mediaUrl) {
     if (process.platform === 'darwin') {
         return [
             { command: '/Applications/VLC.app/Contents/MacOS/VLC', args: [mediaUrl], needsPathCheck: true },
-            { command: 'open', args: ['-a', 'VLC', mediaUrl] }
+            { command: path.join(os.homedir(), 'Applications', 'VLC.app', 'Contents', 'MacOS', 'VLC'), args: [mediaUrl], needsPathCheck: true },
+            { command: 'open', args: ['-a', 'VLC', mediaUrl], waitForExit: true }
         ];
     }
 
     return [
         { command: 'vlc', args: [mediaUrl] },
         { command: '/snap/bin/vlc', args: [mediaUrl], needsPathCheck: true },
-        { command: 'flatpak', args: ['run', 'org.videolan.VLC', mediaUrl] }
+        {
+            command: 'flatpak',
+            args: ['run', 'org.videolan.VLC', mediaUrl],
+            precheck: { command: 'flatpak', args: ['info', 'org.videolan.VLC'] }
+        }
     ];
 }
 
-async function openExternalPlayer({ url }) {
+async function openExternalPlayer({ url } = {}) {
     const mediaUrl = String(url || '').trim();
-    if (!mediaUrl) {
-        return { success: false, msg: '媒体地址不能为空' };
+    if (!mediaUrl || mediaUrl.startsWith('-')) {
+        return { success: false, msg: mediaUrl ? '媒体地址无效' : '媒体地址不能为空' };
     }
 
-    const candidates = getExternalPlayerCandidates(mediaUrl);
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(mediaUrl);
+    } catch (error) {
+        return { success: false, msg: '媒体地址无效' };
+    }
+    if (!ALLOWED_EXTERNAL_PLAYER_PROTOCOLS.has(parsedUrl.protocol)) {
+        return { success: false, msg: '不支持使用外置播放器打开该协议地址' };
+    }
+
+    const safeMediaUrl = parsedUrl.href;
+    const candidates = await getExternalPlayerCandidates(safeMediaUrl);
     const errors = [];
 
     for (const candidate of candidates) {
@@ -1114,8 +1082,14 @@ async function openExternalPlayer({ url }) {
             if (candidate.needsPathCheck && !fs.existsSync(candidate.command)) {
                 continue;
             }
-
-            await spawnDetached(candidate.command, candidate.args);
+            if (candidate.precheck) {
+                await waitForExitSuccess(candidate.precheck.command, candidate.precheck.args, 3000);
+            }
+            if (candidate.waitForExit) {
+                await waitForExitSuccess(candidate.command, candidate.args, 5000);
+            } else {
+                await spawnDetached(candidate.command, candidate.args);
+            }
             return {
                 success: true,
                 player: process.platform === 'win32' ? 'PotPlayer' : 'VLC'
@@ -1127,7 +1101,7 @@ async function openExternalPlayer({ url }) {
 
     if (process.platform === 'win32') {
         try {
-            await shell.openExternal(`potplayer://${mediaUrl}`);
+            await shell.openExternal(`potplayer://${safeMediaUrl}`);
             return { success: true, player: 'PotPlayer' };
         } catch (error) {
             errors.push(`potplayer:// ${error.message}`);
@@ -1145,7 +1119,6 @@ async function openExternalPlayer({ url }) {
 
 module.exports = {
     showSystemNotification,
-    saveExportJsonl,
     saveMediaDownload,
     beginMediaDownload,
     appendMediaDownload,

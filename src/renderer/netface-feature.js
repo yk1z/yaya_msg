@@ -953,7 +953,7 @@
                 micTest.textContent = '停止试麦'; micTest.setAttribute('aria-pressed', 'true');
                 micStatus.textContent = '请对着麦克风说话，观察音量变化。';
             } catch (error) {
-                try { stopMicTest(); } catch { /* The engine may already be unavailable. */ }
+                try { stopMicTest(); } catch {}
                 micStatus.textContent = '无法启动试麦，请检查麦克风权限。';
                 logEvent('device-check-failed', { error });
             }
@@ -976,7 +976,7 @@
             const inventory = readRtcDevices(engine);
             for (const [kind, choice] of Object.entries(pending)) {
                 if (choice.source === 'zego' || !choice.id) continue;
-                try { choice.id = model.rtcDeviceId(inventory[kind], choice, labels[kind]); } catch { /* Keep the old choice visible for manual reselection. */ }
+                try { choice.id = model.rtcDeviceId(inventory[kind], choice, labels[kind]); } catch {}
             }
             engine.on('onCapturedSoundLevelUpdate', ({ soundLevel }) => {
                 if (valid() && testing) drawMicrophoneBars(wave, soundLevel);
@@ -1055,7 +1055,10 @@
         }));
     }
     function startNetfaceTick() {
-        if (!state.tick) state.tick = setInterval(() => { updateClock(); updateEntryCountdowns(); }, 1000);
+        if (!state.tick) state.tick = setInterval(() => {
+            if (!document?.hidden) updateClock();
+            updateEntryCountdowns();
+        }, 1000);
     }
     function updateBackgroundWatch() {
         if (visible() || !watchedReservations.size) {

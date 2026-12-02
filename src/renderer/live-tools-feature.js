@@ -1517,7 +1517,7 @@
 
             const fileName = `回放切片_【${nickname}】${streamStartDateStr}_${startStrFile}~${endStrFile}`;
             const displayName = `回放切片_【${nickname}】${streamStartDateStr}_${formatRelativeTimeUI(startTime)}~${formatRelativeTimeUI(endTime)}`;
-            const taskId = `clip_${Date.now()}`;
+            const taskId = `clip_${window.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
             const downloadList = document.getElementById('downloadList');
 
             if (downloadList) {

@@ -103,6 +103,161 @@
         return { picker, sync };
     }
 
+    function installCollapsibleSettingsSections(sections) {
+        const settings = window.desktop.appSettings;
+        const key = 'desktopCollapsedSettingsSections';
+        let collapsed = new Set();
+        let saveTimer = null;
+        try {
+            const saved = settings?.getSettingValueSync?.(key, []);
+            if (Array.isArray(saved)) {
+                const sectionIds = new Set(sections.map(([id]) => id));
+                collapsed = new Set(saved.filter(id => sectionIds.has(id)));
+            }
+        } catch (_) {}
+
+        const save = () => {
+            clearTimeout(saveTimer);
+            saveTimer = null;
+            try { settings?.setSettingValueSync?.(key, [...collapsed]); } catch (_) {}
+        };
+        window.addEventListener('beforeunload', () => { if (saveTimer !== null) save(); });
+
+        for (const [id, card] of sections) {
+            const heading = card?.querySelector(':scope > h3');
+            if (!heading) continue;
+            const body = document.createElement('div');
+            body.id = `desktop-settings-${id}-body`;
+            body.className = 'desktop-settings-section-body';
+            const inner = document.createElement('div');
+            inner.className = 'desktop-settings-section-inner';
+            inner.append(...Array.from(card.childNodes).filter(node => node !== heading));
+            body.appendChild(inner);
+            card.appendChild(body);
+            card.classList.add('desktop-collapsible-settings-card');
+
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.id = `desktop-settings-${id}-toggle`;
+            toggle.className = 'desktop-settings-section-toggle';
+            toggle.setAttribute('aria-controls', body.id);
+            const chevron = document.createElement('span');
+            chevron.className = 'desktop-settings-section-chevron';
+            chevron.setAttribute('aria-hidden', 'true');
+            toggle.append(...heading.childNodes, chevron);
+            heading.appendChild(toggle);
+
+            let animation = null;
+            const apply = expanded => {
+                body.hidden = !expanded;
+                body.inert = !expanded;
+                body.classList.remove('is-animating');
+            };
+            function setExpanded(expanded, animate = false) {
+                toggle.setAttribute('aria-expanded', String(expanded));
+                const motion = animate && typeof body.animate === 'function'
+                    && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                const currentHeight = motion && !body.hidden ? body.getBoundingClientRect().height : 0;
+                animation?.cancel();
+                animation = null;
+                if (!motion) {
+                    apply(expanded);
+                    return;
+                }
+
+                body.hidden = false;
+                const targetHeight = expanded ? inner.getBoundingClientRect().height : 0;
+                if (Math.abs(targetHeight - currentHeight) < 1) {
+                    apply(expanded);
+                    return;
+                }
+                body.inert = true;
+                body.classList.add('is-animating');
+                const pending = body.animate([{ height: `${currentHeight}px` }, { height: `${targetHeight}px` }], {
+                    duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'both'
+                });
+                animation = pending;
+                pending.finished.then(() => {
+                    if (animation !== pending) return;
+                    animation = null;
+                    apply(expanded);
+                    pending.cancel();
+                }, () => {});
+            }
+
+            setExpanded(!collapsed.has(id));
+            toggle.addEventListener('click', () => {
+                const expanded = collapsed.delete(id);
+                if (!expanded) collapsed.add(id);
+                setExpanded(expanded, true);
+                clearTimeout(saveTimer);
+                saveTimer = setTimeout(save, 220);
+            });
+        }
+    }
+
+    function installSidebarDefaultRoutes(settingsContent, railButtons, flyoutGroups) {
+        const settings = window.desktop.appSettings;
+        const key = 'desktopSidebarDefaultRoutes';
+        const routesFor = category => flyoutGroups.get(category)?.[1] || [];
+        let defaults = {};
+        try {
+            const saved = settings?.getSettingValueSync?.(key, {});
+            defaults = Object.fromEntries([...flyoutGroups.keys()].flatMap(category =>
+                routesFor(category).some(([route]) => route === saved?.[category]) ? [[category, saved[category]]] : []
+            ));
+        } catch (_) {}
+
+        const downloadPaths = settingsContent?.querySelector('.download-paths-card');
+        if (downloadPaths && settings?.setSettingValueSync) {
+            const card = document.createElement('section');
+            card.id = 'desktop-sidebar-defaults';
+            card.className = 'Box-row gift-effects-settings-card';
+            const heading = document.createElement('h3');
+            heading.textContent = '默认打开';
+            card.appendChild(heading);
+            for (const button of railButtons) {
+                const category = button.dataset.category;
+                const group = flyoutGroups.get(category);
+                if (!group) continue;
+                const [title, entries] = group;
+                const row = document.createElement('div');
+                row.className = 'gift-effects-setting-row desktop-sidebar-default-row';
+                const name = document.createElement('strong');
+                name.textContent = title;
+                const select = document.createElement('select');
+                select.id = `desktop-sidebar-default-${category}`;
+                select.setAttribute('aria-label', `${title}默认打开`);
+                for (const [route, label] of [['', '不打开'], ...entries]) {
+                    const option = document.createElement('option');
+                    option.value = route;
+                    option.textContent = label;
+                    select.appendChild(option);
+                }
+                select.value = defaults[category] || '';
+                const { picker, sync } = createSettingsDropdown(select, `${select.id}-menu`);
+                picker.classList.add('desktop-sidebar-default-picker');
+                select.addEventListener('change', () => {
+                    const next = { ...defaults };
+                    if (routesFor(category).some(([route]) => route === select.value)) next[category] = select.value;
+                    else delete next[category];
+                    try {
+                        settings.setSettingValueSync(key, next);
+                        defaults = next;
+                    } catch (_) {
+                        select.value = defaults[category] || '';
+                        sync();
+                        window.showToast?.('保存默认打开设置失败，请重试');
+                    }
+                });
+                row.append(name, picker);
+                card.appendChild(row);
+            }
+            downloadPaths.before(card);
+        }
+        return category => defaults[category] || '';
+    }
+
     function initContactResizing() {
         const minWidth = 220;
         const maxWidth = 420;
@@ -535,7 +690,7 @@
             const applyDownloadButtonsSetting = () => {
                 document.documentElement.classList.toggle('message-download-buttons-hidden', !downloadToggle.checked);
             };
-            downloadToggle.checked = window.desktop.appSettings?.getSettingValueSync?.(downloadButtonsKey, true) !== false;
+            downloadToggle.checked = window.desktop.appSettings?.getSettingValueSync?.(downloadButtonsKey, false) === true;
             applyDownloadButtonsSetting();
             downloadToggle.addEventListener('change', () => {
                 try {
@@ -788,11 +943,15 @@
             ['live', '直播', [['media:live', '直播', '口袋直播与弹幕'], ['media:vod', '回放', '回看直播与弹幕'], ['room-radio', '上麦', '上麦与音频'], ['bilibili-live', '公演', 'B站公演直播源与播放']]],
             ['flip', '翻牌', [['send-flip', '提问', '向成员提问'], ['flip', '历史', '历史翻牌'], ['photos', '个人相册', '成员照片']]],
             ['discover', '功能', [['room-album', '相册', '房间图片'], ['profile', '档案', '资料与详细信息'], ['member-dynamic', '动态', '口袋动态'], ['trip', '行程', '活动与公演安排'], ['member-weibo', '微博', '微博内容'], ['community', '社区', '广场与话题'], ['melee-rank', '鸡腿榜', '乱斗周榜'], ['netface', '云握手', '预约与音视频互动']]],
-            ['library', '媒体', [['video-library', '视频', '官方视频资源'], ['official-site-music', '音乐', '歌曲与播放列表'], ['audio-programs', '电台', '收听电台节目'], ['performance', '公演记录', '演出与成员记录']]],
+            ['library', '媒体', [['official-site-music', '音乐', '歌曲与播放列表'], ['audio-programs', '电台', '收听电台节目'], ['video-library', '视频', '官方视频资源'], ['performance', '公演记录', '演出与成员记录']]],
             ['tools', '工具', [['database', '数据库', '成员数据查询'], ['downloads', '下载管理', '任务与进度'], ['invoice', '开具发票', '订单开票申请'], ['pbc', '屏蔽词检测', '检测口袋48屏蔽词'], ['ip-check', 'IP检测', '国内直连、通用出口与代理通道的 IP 归属']]],
             ['settings', '设置', [['settings', '设置', '外观与程序行为']]]
         ];
         const categories = new Map(groups.map(([id, label]) => [id, label]));
+        const flyoutGroups = new Map(groups.filter(([, , entries]) => entries.length > 1)
+            .map(([category, title, entries]) => [category, [title, entries]]));
+        const directRoutes = new Map(groups.filter(([, , entries]) => entries.length === 1)
+            .map(([category, , [[route]]]) => [category, route]));
         const routeCategories = new Map([['login', 'account']]);
         let activeCategory = 'home';
         let menuCategory = 'home';
@@ -808,6 +967,14 @@
         navigation.setAttribute('aria-hidden', 'true');
         navigation.inert = true;
         list.replaceChildren();
+        function openNavigationRoute(route) {
+            searchInput.value = '';
+            const [view, mode] = route.split(':');
+            closeFlyout();
+            window.switchView(view, mode || null);
+            searchInput.dispatchEvent(new Event('input'));
+        }
+
         groups.forEach(([category, label, entries]) => {
             const heading = document.createElement('div');
             heading.className = 'home-list-label';
@@ -828,13 +995,7 @@
                 title.textContent = name;
                 copy.appendChild(title);
                 button.appendChild(copy);
-                button.addEventListener('click', () => {
-                    searchInput.value = '';
-                    const [view, mode] = route.split(':');
-                    window.switchView(view, mode || null);
-                    closeFlyout();
-                    searchInput.dispatchEvent(new Event('input'));
-                });
+                button.addEventListener('click', () => openNavigationRoute(route));
                 list.appendChild(button);
             });
         });
@@ -914,6 +1075,14 @@
         messageButton.after(toolsButton);
         const settingsButton = rail.querySelector('.home-rail-nav-bottom .home-rail-button:last-child');
         settingsButton.dataset.category = 'settings';
+        const navigationButtons = rail.querySelectorAll('.home-rail-button');
+        const getSidebarDefaultRoute = installSidebarDefaultRoutes(settingsContent, navigationButtons, flyoutGroups);
+        installCollapsibleSettingsSections([
+            ['appearance', appearanceCard],
+            ['software', settingsContent?.querySelector('#gift-effects-settings-card')],
+            ['sidebar-defaults', settingsContent?.querySelector('#desktop-sidebar-defaults')],
+            ['download-paths', settingsContent?.querySelector('.download-paths-card')]
+        ]);
         function closeFlyout() {
             clearTimeout(closeTimer);
             if (!flyoutTrigger) return;
@@ -964,10 +1133,10 @@
             }, 120);
         }
 
-        [...railButtons, messageButton, privateButton, flipButton, libraryButton, toolsButton, settingsButton].forEach(button => {
+        navigationButtons.forEach(button => {
             button.removeAttribute('onclick');
             const category = button.dataset.category;
-            const hasFlyout = !['home', 'messages', 'private', 'settings'].includes(category);
+            const hasFlyout = flyoutGroups.has(category);
             if (hasFlyout) {
                 button.setAttribute('aria-controls', navigation.id);
                 button.setAttribute('aria-expanded', 'false');
@@ -986,14 +1155,9 @@
                 button.addEventListener('focus', closeFlyout);
             }
             button.addEventListener('click', () => {
-                if (hasFlyout && category !== 'home') {
-                    openFlyout(button);
-                    return;
-                }
-                searchInput.value = '';
-                closeFlyout();
-                window.switchView(category === 'messages' ? 'followed-rooms' : category === 'private' ? 'private-messages' : category === 'settings' ? 'settings' : 'home');
-                searchInput.dispatchEvent(new Event('input'));
+                const route = hasFlyout ? getSidebarDefaultRoute(category) : directRoutes.get(category);
+                if (route) openNavigationRoute(route);
+                else if (hasFlyout) openFlyout(button);
             });
         });
         navigation.addEventListener('pointerenter', () => { clearTimeout(closeTimer); });

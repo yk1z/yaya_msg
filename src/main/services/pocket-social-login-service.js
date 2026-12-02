@@ -3,14 +3,21 @@
 const { randomBytes } = require('crypto');
 const { getProvider, authorizationUrl, isQqAuthorizationPage, parseAuthorizationCallback, isAllowedAuthorizationUrl } = require('../../common/pocket-social-login');
 const { qqAuthorizationPageScript } = require('./qq-login-presentation');
+const { createTimeoutAbortSignal } = require('../../common/abort-signal');
 
 async function providerJson(fetchImpl, url, options, signal, jsonp = false) {
     let response;
+    let text;
+    const timeout = createTimeoutAbortSignal(signal, 15000);
     try {
-        response = await fetchImpl(url, { ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), redirect: 'error', cache: 'no-store', credentials: 'omit' });
-    } catch { throw new Error('获取第三方用户资料失败，请检查网络后重试'); }
-    if (!response.ok) throw new Error('获取第三方用户资料失败，请重新授权');
-    let text = await response.text();
+        try {
+            response = await fetchImpl(url, { ...options, signal: timeout.signal, redirect: 'error', cache: 'no-store', credentials: 'omit' });
+        } catch { throw new Error('获取第三方用户资料失败，请检查网络后重试'); }
+        if (!response.ok) throw new Error('获取第三方用户资料失败，请重新授权');
+        text = await response.text();
+    } finally {
+        timeout.cleanup();
+    }
     if (text.length > 256 * 1024) throw new Error('第三方返回内容异常');
     if (jsonp) text = text.replace(/^\s*callback\s*\(\s*/, '').replace(/\s*\)\s*;?\s*$/, '');
     try {

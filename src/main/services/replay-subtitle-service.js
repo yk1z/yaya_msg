@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { app, utilityProcess } = require('electron');
+const { createTimeoutAbortSignal } = require('../../common/abort-signal');
 const { ffmpegConfig } = require('./media-service');
 const { getReplayRecognitionModel } = require('./room-voice-transcription-service');
 
@@ -75,19 +76,24 @@ async function getReplaySubtitleState(replayId) {
 function callWorker(worker, message, signal) {
     signal.throwIfAborted();
     return new Promise((resolve, reject) => {
-        const timeout = AbortSignal.any([signal, AbortSignal.timeout(180000)]);
+        const timeout = createTimeoutAbortSignal(signal, 180000);
         const onAbort = () => finish(reject, new Error('字幕识别中断或超时'));
         const onExit = () => finish(reject, new Error('字幕识别引擎启动或运行失败'));
         const onMessage = result => finish(resolve, result);
         function finish(callback, value) {
             worker.off('message', onMessage);
             worker.off('exit', onExit);
-            timeout.removeEventListener('abort', onAbort);
+            timeout.signal.removeEventListener('abort', onAbort);
+            timeout.cleanup();
             callback(value);
         }
         worker.once('message', onMessage);
         worker.once('exit', onExit);
-        timeout.addEventListener('abort', onAbort, { once: true });
+        if (timeout.signal.aborted) {
+            onAbort();
+            return;
+        }
+        timeout.signal.addEventListener('abort', onAbort, { once: true });
         try {
             worker.postMessage(message);
         } catch (error) {

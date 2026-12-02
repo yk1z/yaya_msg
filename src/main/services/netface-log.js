@@ -12,6 +12,9 @@ function createNetfaceLogger({ directory = () => path.join(getStoragePaths().int
     const sanitize = createNetfaceLogSanitizer();
     const runId = crypto.randomUUID();
     let sequence = 0, reportedFailure = false;
+    let ensuredDir = '';
+    let knownFile = '';
+    let knownBytes = -1;
     const localTime = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
         day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23' });
     return function writeNetfaceLog(input = {}) {
@@ -23,21 +26,38 @@ function createNetfaceLogger({ directory = () => path.join(getStoragePaths().int
             const entry = { time: now.toISOString(), localTime: localTime.format(now).replace(' ', 'T') + '+08:00',
                 version, schemaVersion: 2, logMode: 'full-redacted', runId, pid: process.pid, sequence: ++sequence, ...details };
             const logDir = directory();
-            fs.mkdirSync(logDir, { recursive: true });
+            if (ensuredDir !== logDir) {
+                fs.mkdirSync(logDir, { recursive: true });
+                ensuredDir = logDir;
+            }
             const file = path.join(logDir, 'netface.log');
             const line = JSON.stringify(entry) + '\n';
-            if (fs.existsSync(file) && fs.statSync(file).size + Buffer.byteLength(line) > maxBytes) {
-                const count = Math.max(1, Math.min(20, Math.trunc(backups) || 1));
-                for (let index = count; index >= 1; index--) {
-                    const previous = index === 1 ? file : file + '.' + (index - 1);
-                    const next = file + '.' + index;
-                    fs.rmSync(next, { force: true });
-                    if (fs.existsSync(previous)) fs.renameSync(previous, next);
+            const lineBytes = Buffer.byteLength(line);
+            if (knownFile !== file || knownBytes < 0) {
+                knownFile = file;
+                knownBytes = fs.existsSync(file) ? fs.statSync(file).size : 0;
+            }
+            if (knownBytes + lineBytes > maxBytes) {
+                const actualSize = fs.existsSync(file) ? fs.statSync(file).size : 0;
+                if (actualSize + lineBytes > maxBytes) {
+                    const count = Math.max(1, Math.min(20, Math.trunc(backups) || 1));
+                    for (let index = count; index >= 1; index--) {
+                        const previous = index === 1 ? file : file + '.' + (index - 1);
+                        const next = file + '.' + index;
+                        fs.rmSync(next, { force: true });
+                        if (fs.existsSync(previous)) fs.renameSync(previous, next);
+                    }
+                    knownBytes = 0;
+                } else {
+                    knownBytes = actualSize;
                 }
             }
             fs.appendFileSync(file, line, 'utf8');
+            knownBytes += lineBytes;
             return true;
         } catch (error) {
+            ensuredDir = '';
+            knownBytes = -1;
             if (!reportedFailure) console.warn('[netface-log] write failed', error.code);
             reportedFailure = true;
             return false;

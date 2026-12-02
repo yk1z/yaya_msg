@@ -51,7 +51,10 @@ function getReplayRecognitionModel() {
 }
 
 function isEnabled() {
-    enabled ??= settingsService.getSettingValue(SETTING_KEY).value === true;
+    if (enabled === undefined) {
+        const { found, value } = settingsService.getSettingValue(SETTING_KEY);
+        enabled = !found || value === true;
+    }
     return enabled;
 }
 
@@ -344,9 +347,10 @@ function decodeAudio(audio) {
         command.once('error', reject);
         command.once('close', code => {
             const bytes = Buffer.concat(chunks);
-            if (code !== 0 || bytes.length === 0) return reject(new Error('语音格式无法解码'));
-            if (bytes.length > AUDIO_SECONDS_LIMIT * SAMPLE_RATE * 4) return reject(new Error('暂时只能识别两分钟以内的语音'));
-            resolve(new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)));
+            const alignedLength = bytes.length - (bytes.length % 4);
+            if (code !== 0 || alignedLength === 0) return reject(new Error('语音格式无法解码'));
+            if (alignedLength > AUDIO_SECONDS_LIMIT * SAMPLE_RATE * 4) return reject(new Error('暂时只能识别两分钟以内的语音'));
+            resolve(new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + alignedLength)));
         });
         command.stdin.end(audio);
     });
@@ -360,6 +364,7 @@ function recognizeAudio(samples, model) {
             worker.kill();
         }, model.segmentSeconds ? 180000 : 60000);
         worker.once('message', text => {
+            clearTimeout(timeout);
             resolve(text);
             worker.kill();
         });

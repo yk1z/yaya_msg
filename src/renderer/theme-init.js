@@ -8,6 +8,15 @@
                 ? settingsApi.getBackgroundUrlSync()
                 : localStorage.getItem('custom_bg_data');
             const DEFAULT_BACKGROUND_URL = 'https://data.gnz.hk/assets/default-background.jpg?v=20260829';
+            let activeWebBackgroundBlobUrl = '';
+            function revokeWebBackgroundBlobUrl() {
+                if (!activeWebBackgroundBlobUrl) return;
+                try {
+                    URL.revokeObjectURL(activeWebBackgroundBlobUrl);
+                } catch (_) {
+                }
+                activeWebBackgroundBlobUrl = '';
+            }
             const THEME_STYLE_ID = 'yaya-theme-init-style';
             const BG_STYLE_ID = 'yaya-custom-bg-style';
             if (document.documentElement.dataset.desktopShell === 'true') {
@@ -52,6 +61,7 @@
             }
 
             function hideUnavailableWebBackground(imageElement) {
+                revokeWebBackgroundBlobUrl();
                 if (!imageElement) return;
                 imageElement.classList.add('is-unavailable');
                 imageElement.removeAttribute('src');
@@ -76,13 +86,17 @@
                         credentials: 'omit'
                     });
                     if (!response.ok) throw new Error(`Background request failed: ${response.status}`);
-                    imageElement.src = URL.createObjectURL(await response.blob());
+                    const objectUrl = URL.createObjectURL(await response.blob());
+                    revokeWebBackgroundBlobUrl();
+                    activeWebBackgroundBlobUrl = objectUrl;
+                    imageElement.src = objectUrl;
                 } catch (_) {
                     hideUnavailableWebBackground(imageElement);
                 }
             }
 
             function applyCustomBackground(bgData) {
+                revokeWebBackgroundBlobUrl();
                 const styleEl = ensureStyleNode(BG_STYLE_ID);
                 if (document.documentElement.dataset.desktopShell === 'true') {
                     const background = String(bgData || '').trim();
@@ -120,4 +134,9 @@
             document.documentElement.setAttribute('data-theme', savedTheme);
             applyThemeBootStyle(savedTheme);
             applyCustomBackground(savedBg);
+            if (document.documentElement.dataset.desktopShell === 'true' && window.desktop?.platform !== 'web') {
+                window.desktop?.ipcRenderer?.on?.('desktop-background-changed', (_event, background) => {
+                    if (typeof background === 'string') applyCustomBackground(background);
+                });
+            }
         })();

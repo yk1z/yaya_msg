@@ -44,7 +44,12 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
                 state.client?.destroy();
                 state.client = null;
                 if (!isCurrent(state)) return;
-                const credentials = await pocketService.invoke('get-nim-login-info', { token: state.token, pa: generatePa() || '' });
+                const forceRefresh = Boolean(state.refreshCredentials || state.attempt > 0);
+                const credentials = await pocketService.invoke('get-nim-login-info', {
+                    token: state.token,
+                    pa: generatePa() || '',
+                    ...(forceRefresh ? { forceRefresh: true } : {})
+                });
                 if (!isCurrent(state)) return;
                 if (!credentials?.success) throw new Error(credentials?.msg || '获取云信登录凭证失败');
                 const client = createSharedMemberRoomClient({
@@ -58,6 +63,8 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
                     onVoiceEvent: event => { if (voiceEvents) emit(state, `${prefix}-event`, { event }); },
                     onDisconnected() {
                         if (state.client !== client) return;
+                        state.refreshCredentials = true;
+                        pocketService.invalidateNimLoginInfoCache?.({ token: state.token });
                         emit(state, `${prefix}-status`, { status: 'disconnected', accepted: [], startAccepted: [] });
                         retry(state, [3000, 10000, 30000, 60000][Math.min(state.attempt++, 3)]);
                     }
@@ -70,6 +77,7 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
             const accepted = voiceEvents ? result.voiceAccepted : result.accepted;
             state.complete = accepted.length === state.rooms.length;
             state.attempt = 0;
+            state.refreshCredentials = false;
             emit(state, `${prefix}-status`, {
                 status: 'connected', accepted,
                 startAccepted: voiceEvents ? (result.voiceStartAccepted || []) : [],
@@ -78,6 +86,8 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
             retry(state, 60000);
         } catch (_) {
             if (!isCurrent(state)) return;
+            state.refreshCredentials = true;
+            pocketService.invalidateNimLoginInfoCache?.({ token: state.token });
             state.client?.destroy();
             state.client = null;
             emit(state, `${prefix}-status`, { status: 'disconnected', accepted: [], startAccepted: [] });

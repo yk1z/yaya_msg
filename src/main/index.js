@@ -13,6 +13,7 @@ const { registerMediaIpc } = require('./ipc/media-ipc');
 const { registerBilibiliIpc } = require('./ipc/bilibili-ipc');
 const { registerPocketIpc } = require('./ipc/pocket-ipc');
 const { registerSystemIpc } = require('./ipc/system-ipc');
+const { flushLiveChatDiagnostics } = require('./services/live-chat-diagnostics-service');
 const { registerMessageIndexIpc } = require('./ipc/message-index-ipc');
 const { registerDanmakuIpc } = require('./ipc/danmaku-ipc');
 const { registerMemberRoomIpc } = require('./ipc/member-room-ipc');
@@ -118,16 +119,23 @@ if (!gotSingleInstanceLock) {
         if (process.platform === 'darwin') app.dock?.setIcon(path.join(__dirname, '../../icon.png'));
         registerDeepLinkProtocol(app);
         ensureStoragePaths();
-        createWindow();
+        const mainWindow = createWindow();
         createTray();
-        startMessageIndexWatcher((result) => {
-            const window = getMainWindow();
-            if (!window || window.isDestroyed()) return;
-            window.webContents.send('message-index-updated', result);
-        });
         registerMediaKeyShortcuts();
-        runLiveRecordingRecovery();
-        setTimeout(runLiveRecordingRecovery, 20_000);
+        let startupBackgroundStarted = false;
+        const startDeferredBackgroundTasks = () => {
+            if (startupBackgroundStarted || quitCleanupStarted) return;
+            startupBackgroundStarted = true;
+            startMessageIndexWatcher((result) => {
+                const window = getMainWindow();
+                if (!window || window.isDestroyed()) return;
+                window.webContents.send('message-index-updated', result);
+            });
+            runLiveRecordingRecovery();
+            setTimeout(runLiveRecordingRecovery, 20_000);
+        };
+        mainWindow?.once('ready-to-show', () => setTimeout(startDeferredBackgroundTasks, 50).unref?.());
+        setTimeout(startDeferredBackgroundTasks, 1500).unref?.();
     });
 }
 
@@ -156,7 +164,7 @@ app.on('before-quit', (event) => {
     finalizeLiveRecordingsBeforeQuit()
         .catch(error => console.warn('[app-quit] live recording finalize failed:', error))
         .finally(async () => {
-            await closeMessageIndex();
+            await Promise.all([closeMessageIndex(), flushLiveChatDiagnostics()]);
             quitCleanupFinished = true;
             performFinalCleanup();
             app.quit();

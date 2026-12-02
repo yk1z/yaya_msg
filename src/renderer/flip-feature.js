@@ -40,6 +40,7 @@
 
         let currentFlipPrices = [];
         let flipCountdownTimer = null;
+        let flipVisibilityBound = false;
         const flipCardRenderCache = new WeakMap();
         const DEFAULT_FLIP_ANSWER_TYPE_KEY = 'yaya_default_flip_answer_type';
         const DEFAULT_FLIP_PRIVACY_TYPE_KEY = 'yaya_default_flip_privacy_type';
@@ -318,6 +319,7 @@
         }
 
         function updateFlipSevenDayCountdowns() {
+            if (typeof document !== 'undefined' && document.hidden) return;
             const nodes = document.querySelectorAll('.flip-seven-day-countdown[data-expire-at]');
             if (!nodes.length) {
                 if (flipCountdownTimer) {
@@ -338,6 +340,12 @@
         }
 
         function startFlipSevenDayCountdownTimer() {
+            if (!flipVisibilityBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+                flipVisibilityBound = true;
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden && flipCountdownTimer) updateFlipSevenDayCountdowns();
+                });
+            }
             updateFlipSevenDayCountdowns();
             if (flipCountdownTimer) return;
 
