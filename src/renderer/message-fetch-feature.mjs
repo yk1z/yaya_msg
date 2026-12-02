@@ -405,14 +405,19 @@ export function createMessageFetchFeature({
         return autoMessageFetchDraftConfig;
     }
 
-    function markAutoMessageFetchDraftDirty() {
-        autoMessageFetchDraftDirty = true;
-        renderAutoMessageFetchUi();
+    function hasAutoMessageFetchChanges(draft, saved) {
+        const editableMembers = config => config.members.map(({ lastRunAt, ...member }) => member);
+        return JSON.stringify(editableMembers(draft)) !== JSON.stringify(editableMembers(saved));
     }
 
-    function getAutoMessageFetchSelectedOptions(config) {
-        return config.members.find(member => getAutoMessageFetchMemberKey(member) === autoMessageFetchSelectedMemberKey)
-            || config;
+    function updateAutoMessageFetchDraftStatus() {
+        const savedConfig = readAutoMessageFetchConfig();
+        autoMessageFetchDraftDirty = hasAutoMessageFetchChanges(getAutoMessageFetchDraftConfig(), savedConfig);
+        renderAutoMessageFetchUi({ savedConfig });
+    }
+
+    function getAutoMessageFetchSelectedMember(config) {
+        return config.members.find(member => getAutoMessageFetchMemberKey(member) === autoMessageFetchSelectedMemberKey);
     }
 
     function getAutoMessageFetchMemberDueAt(member) {
@@ -443,11 +448,12 @@ export function createMessageFetchFeature({
     }
 
     function renderAutoMessageFetchUi(options = {}) {
+        const savedConfig = options.savedConfig ?? readAutoMessageFetchConfig();
         if (!autoMessageFetchDraftDirty) {
-            autoMessageFetchDraftConfig = cloneAutoMessageFetchConfig(readAutoMessageFetchConfig());
+            autoMessageFetchDraftConfig = cloneAutoMessageFetchConfig(savedConfig);
         }
         const config = getAutoMessageFetchDraftConfig();
-        const selected = getAutoMessageFetchSelectedOptions(config);
+        const selected = getAutoMessageFetchSelectedMember(config);
         const roomTypeDisplay = document.getElementById('auto-fetch-room-type-display');
         const messageScopeDisplay = document.getElementById('auto-fetch-message-scope-display');
         const intervalDisplay = document.getElementById('auto-fetch-interval-display');
@@ -456,11 +462,18 @@ export function createMessageFetchFeature({
         const list = document.getElementById('auto-fetch-member-list');
         const memberLabel = document.querySelector('label[for="auto-fetch-member-input"]');
 
-        if (memberLabel) memberLabel.textContent = window.YayaRendererUtils.t(selected.name
+        if (memberLabel) memberLabel.textContent = window.YayaRendererUtils.t(selected
             ? `搜索成员 · 已选 ${selected.name}` : '搜索成员');
-        if (roomTypeDisplay) roomTypeDisplay.value = AUTO_MESSAGE_FETCH_ROOM_LABELS[selected.roomType];
-        if (messageScopeDisplay) messageScopeDisplay.value = selected.messageScope === 'all' ? '全体消息' : '只看成员';
-        if (intervalDisplay) intervalDisplay.value = `${selected.intervalMinutes} 分钟`;
+        for (const [display, value] of [
+            [roomTypeDisplay, selected ? AUTO_MESSAGE_FETCH_ROOM_LABELS[selected.roomType] : ''],
+            [messageScopeDisplay, selected ? (selected.messageScope === 'all' ? '全体消息' : '只看成员') : ''],
+            [intervalDisplay, selected ? `${selected.intervalMinutes} 分钟` : '']
+        ]) {
+            if (!display) continue;
+            display.value = value;
+            display.disabled = !selected;
+        }
+        if (!selected) closeAutoMessageFetchDropdowns();
         if (runButton && !autoMessageFetchInFlight) {
             runButton.disabled = autoMessageFetchDraftDirty;
             runButton.title = window.YayaRendererUtils.t(autoMessageFetchDraftDirty ? '请先保存自动抓取设置' : '');
@@ -468,8 +481,10 @@ export function createMessageFetchFeature({
         if (saveButton) saveButton.disabled = !autoMessageFetchDraftDirty;
 
         if (list) {
+            const savedMembers = new Map(savedConfig.members.map(member => [getAutoMessageFetchMemberKey(member), member]));
             list.replaceChildren();
             for (const member of config.members) {
+                const savedMember = savedMembers.get(getAutoMessageFetchMemberKey(member));
                 const row = document.createElement('li');
                 row.className = 'auto-fetch-member-row';
                 row.classList.toggle('is-selected', member === selected);
@@ -488,11 +503,12 @@ export function createMessageFetchFeature({
 
                 const details = document.createElement('dl');
                 details.className = 'auto-fetch-member-details';
-                for (const [label, value] of [
-                    ['抓取房间', AUTO_MESSAGE_FETCH_ROOM_LABELS[member.roomType]],
-                    ['消息范围', member.messageScope === 'all' ? '全体消息' : '只看成员'],
-                    ['抓取间隔', `${member.intervalMinutes} 分钟`]
-                ]) {
+                const fields = savedMember ? [
+                    ['抓取房间', AUTO_MESSAGE_FETCH_ROOM_LABELS[savedMember.roomType]],
+                    ['消息范围', savedMember.messageScope === 'all' ? '全体消息' : '只看成员'],
+                    ['抓取间隔', `${savedMember.intervalMinutes} 分钟`]
+                ] : [['抓取房间', '待保存'], ['消息范围', '—'], ['抓取间隔', '—']];
+                for (const [label, value] of fields) {
                     const field = document.createElement('div');
                     const title = document.createElement('dt');
                     title.textContent = window.YayaRendererUtils.t(label);
@@ -620,7 +636,7 @@ export function createMessageFetchFeature({
         if (exists) {
             renderAutoMessageFetchUi();
         } else {
-            markAutoMessageFetchDraftDirty();
+            updateAutoMessageFetchDraftStatus();
         }
     }
 
@@ -632,25 +648,7 @@ export function createMessageFetchFeature({
         if (autoMessageFetchSelectedMemberKey === `${serverId}::${channelId}`) {
             autoMessageFetchSelectedMemberKey = '';
         }
-        markAutoMessageFetchDraftDirty();
-    }
-
-    function setAutoMessageFetchRoomType(value) {
-        const config = getAutoMessageFetchSelectedOptions(getAutoMessageFetchDraftConfig(true));
-        config.roomType = value === 'small' || value === 'all' ? value : 'big';
-        markAutoMessageFetchDraftDirty();
-    }
-
-    function setAutoMessageFetchScope(value) {
-        const config = getAutoMessageFetchSelectedOptions(getAutoMessageFetchDraftConfig(true));
-        config.messageScope = value === 'all' ? 'all' : 'member';
-        markAutoMessageFetchDraftDirty();
-    }
-
-    function setAutoMessageFetchInterval(value) {
-        const config = getAutoMessageFetchSelectedOptions(getAutoMessageFetchDraftConfig(true));
-        config.intervalMinutes = Number(value);
-        markAutoMessageFetchDraftDirty();
+        updateAutoMessageFetchDraftStatus();
     }
 
     function closeAutoMessageFetchDropdowns(exceptId = '') {
@@ -661,6 +659,7 @@ export function createMessageFetchFeature({
     }
 
     function toggleAutoMessageFetchDropdown(settingName) {
+        if (!getAutoMessageFetchSelectedMember(getAutoMessageFetchDraftConfig())) return;
         const dropdownIds = {
             roomType: 'auto-fetch-room-type-dropdown',
             messageScope: 'auto-fetch-message-scope-dropdown',
@@ -675,13 +674,21 @@ export function createMessageFetchFeature({
 
     function selectAutoMessageFetchOption(settingName, value) {
         closeAutoMessageFetchDropdowns();
+        const member = getAutoMessageFetchSelectedMember(getAutoMessageFetchDraftConfig(true));
+        if (!member) return;
         if (settingName === 'roomType') {
-            setAutoMessageFetchRoomType(value);
+            if (!['big', 'small', 'all'].includes(value)) return;
         } else if (settingName === 'messageScope') {
-            setAutoMessageFetchScope(value);
+            if (!['all', 'member'].includes(value)) return;
         } else if (settingName === 'intervalMinutes') {
-            setAutoMessageFetchInterval(value);
+            value = Number(value);
+            if (!AUTO_MESSAGE_FETCH_INTERVALS.has(value)) return;
+        } else {
+            return;
         }
+        if (member[settingName] === value) return;
+        member[settingName] = value;
+        updateAutoMessageFetchDraftStatus();
     }
 
     function saveAutoMessageFetchSettings() {
@@ -689,6 +696,11 @@ export function createMessageFetchFeature({
 
         const previousConfig = readAutoMessageFetchConfig();
         const draftConfig = cloneAutoMessageFetchConfig(getAutoMessageFetchDraftConfig());
+        if (!hasAutoMessageFetchChanges(draftConfig, previousConfig)) {
+            autoMessageFetchDraftDirty = false;
+            renderAutoMessageFetchUi({ savedConfig: previousConfig });
+            return;
+        }
         const previousMembers = new Map(previousConfig.members.map(member => [getAutoMessageFetchMemberKey(member), member]));
         const savedAt = Date.now();
         for (const member of draftConfig.members) {
@@ -707,6 +719,7 @@ export function createMessageFetchFeature({
         }
         autoMessageFetchDraftConfig = cloneAutoMessageFetchConfig(savedConfig);
         autoMessageFetchDraftDirty = false;
+        autoMessageFetchSelectedMemberKey = '';
 
         if (!savedConfig.startupEnabled) {
             autoMessageFetchStartupArmed = false;
@@ -717,7 +730,7 @@ export function createMessageFetchFeature({
         scheduleAutoMessageFetch();
 
         closeAutoMessageFetchDropdowns();
-        renderAutoMessageFetchUi();
+        renderAutoMessageFetchUi({ savedConfig });
         const missingSmallRoomCount = savedConfig.members.filter(member => member.roomType !== 'big' && !member.smallChannelId).length;
         if (missingSmallRoomCount > 0) {
             setAutoMessageFetchStatus(`已保存。${missingSmallRoomCount} 位成员缺少小房间参数`, 'error');
