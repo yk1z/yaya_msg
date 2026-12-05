@@ -2133,18 +2133,12 @@ function cleanupMediaTasks() {
 }
 
 function downloadVod(event, { url, fileName, taskId, savePath }) {
-    const sourceUrl = normalizeRemoteMediaUrl(url);
-    if (!sourceUrl) {
-        replyMediaEvent(event, 'download-status', {
-            taskId,
-            msg: '下载地址无效',
-            status: 'error'
-        });
-        return;
-    }
+    const sourceUrl = String(url || '').trim();
+    const downloadFolder = resolveDownloadFolder(savePath);
+    const outputPath = path.join(downloadFolder, `${fileName}.mp4`);
 
     if (!ffmpegConfig.isAvailable) {
-        replyMediaEvent(event, 'download-status', {
+        event.reply('download-status', {
             taskId,
             msg: 'FFmpeg 不可用，请检查系统环境或打包资源',
             status: 'error'
@@ -2152,98 +2146,34 @@ function downloadVod(event, { url, fileName, taskId, savePath }) {
         return;
     }
 
-    let downloadFolder;
-    let temporaryPath;
-    try {
-        downloadFolder = resolveDownloadFolder(savePath);
-        fs.mkdirSync(downloadFolder, { recursive: true });
-        temporaryPath = path.join(downloadFolder, `.yaya-download-${crypto.randomUUID()}.part.mp4`);
-    } catch (error) {
-        replyMediaEvent(event, 'download-status', {
-            taskId,
-            msg: `无法使用回放保存目录：${error.message}`,
-            status: 'error'
-        });
-        return;
-    }
+    const inputOptions = ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps'];
 
-    let task;
-    let settled = false;
-    const baseName = fileName || `回放_${Date.now()}`;
-    const fail = (message) => {
-        if (task?.downloadIdleTimer) {
-            clearTimeout(task.downloadIdleTimer);
-            task.downloadIdleTimer = null;
-        }
-        removeMediaFileWithRetry(temporaryPath);
-        if (settled) return;
-        settled = true;
-        if (activeCommands.get(taskId) === task) activeCommands.delete(taskId);
-        if (!task?.canceled) replyMediaEvent(event, 'download-status', { taskId, msg: message, status: 'error' });
-    };
-    const timeoutMessage = '读取视频源超时，请检查网络后重试';
-    const armDownloadTimeout = () => {
-        clearTimeout(task.downloadIdleTimer);
-        task.downloadIdleTimer = setTimeout(() => {
-            stopCommand(task.command);
-            fail(timeoutMessage);
-        }, CLIP_NO_PROGRESS_TIMEOUT_MS);
-        task.downloadIdleTimer.unref?.();
-    };
+    const command = ffmpeg(sourceUrl)
+        .inputOptions(inputOptions)
+        .outputOptions('-c copy');
 
-    try {
-        const inputOptions = [
-            '-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps',
-            '-rw_timeout', String(CLIP_READ_TIMEOUT_US)
-        ];
-        const command = ffmpeg(sourceUrl)
-            .inputOptions(inputOptions)
-            .outputOptions('-xerror', '-c', 'copy');
-        task = { command, path: temporaryPath, canceled: false };
-        activeCommands.set(taskId, task);
-        armDownloadTimeout();
+    activeCommands.set(taskId, { command, path: outputPath });
 
-        command
-            .on('start', () => {
-                if (task.canceled || settled) {
-                    stopCommand(command);
-                    return;
-                }
-                replyMediaEvent(event, 'download-status', { taskId, msg: '正在解析...', status: 'start' });
-            })
-            .on('progress', (progress) => {
-                if (task.canceled || settled) return;
-                armDownloadTimeout();
-                replyMediaEvent(event, 'download-progress', {
-                    taskId,
-                    percent: progress.percent || 0,
-                    timemark: progress.timemark
-                });
-            })
-            .on('error', (error, _stdout, stderr) => {
-                const timedOut = /timed? out|timeout|error number -138/i.test(`${error?.message || ''}\n${stderr || ''}`);
-                fail(timedOut ? timeoutMessage : '下载失败');
-            })
-            .on('end', () => {
-                clearTimeout(task.downloadIdleTimer);
-                if (task.canceled || activeCommands.get(taskId) !== task) {
-                    removeMediaFile(temporaryPath);
-                    return;
-                }
-                try {
-                    const outputPath = getUniqueMediaPath(downloadFolder, baseName, '.mp4');
-                    fs.renameSync(temporaryPath, outputPath);
-                    settled = true;
-                    activeCommands.delete(taskId);
-                    replyMediaEvent(event, 'download-status', { taskId, msg: '下载完成', status: 'success' });
-                } catch (error) {
-                    fail(`无法保存回放：${error.message}`);
-                }
-            })
-            .save(temporaryPath);
-    } catch (error) {
-        fail(`无法启动回放下载：${error.message}`);
-    }
+    command
+        .on('start', () => {
+            event.reply('download-status', { taskId, msg: '正在解析...', status: 'start' });
+        })
+        .on('progress', (progress) => {
+            event.reply('download-progress', {
+                taskId,
+                percent: progress.percent || 0,
+                timemark: progress.timemark
+            });
+        })
+        .on('error', () => {
+            activeCommands.delete(taskId);
+            event.reply('download-status', { taskId, msg: '下载失败', status: 'error' });
+        })
+        .on('end', () => {
+            activeCommands.delete(taskId);
+            event.reply('download-status', { taskId, msg: '下载完成', status: 'success' });
+        })
+        .save(outputPath);
 }
 
 async function downloadDanmu(event, { url, fileName, savePath, requestId }) {
