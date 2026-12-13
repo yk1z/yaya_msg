@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createAnalysisFeature = function createAnalysisFeature(deps) {
@@ -63,7 +64,7 @@
 
             if (modal) modal.style.display = 'flex';
             if (container) {
-                container.innerHTML = '<div class="empty-state">正在分析互动数据...</div>';
+                container.innerHTML = `<div class="empty-state">正在分析互动数据${statusDots}</div>`;
                 container.scrollTop = 0;
             }
 
@@ -279,7 +280,7 @@
             const container = document.getElementById('dateListContainer');
 
             if (modal) modal.style.display = 'flex';
-            if (container) container.innerHTML = '<div class="empty-state">正在分析数据...</div>';
+            if (container) container.innerHTML = `<div class="empty-state">正在分析数据${statusDots}</div>`;
 
             if (typeof loadAnalysis === 'function') {
                 Promise.resolve(loadAnalysis('date'))
@@ -443,7 +444,7 @@
 
             if (modal) modal.style.display = 'flex';
             if (container) {
-                container.innerHTML = '<div class="empty-state">正在分析礼物数据...</div>';
+                container.innerHTML = `<div class="empty-state">正在分析礼物数据${statusDots}</div>`;
                 container.scrollTop = 0;
             }
 
@@ -643,7 +644,7 @@
 
             if (modal) modal.style.display = 'flex';
             if (container) {
-                container.innerHTML = '<div class="empty-state">正在统计数据...</div>';
+                container.innerHTML = `<div class="empty-state">正在统计数据${statusDots}</div>`;
                 container.scrollTop = 0;
             }
 

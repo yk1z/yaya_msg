@@ -29,7 +29,7 @@ function sendToRenderer(sender, channel, connectionId, payload = {}) {
     sender.send(channel, { connectionId, ...payload });
 }
 
-function disconnectLiveDanmaku(senderId, connectionId = '') {
+function disconnectLiveDanmaku(senderId, connectionId = '', onLiveEnded = null) {
     const pending = pendingConnections.get(senderId);
     if (!connectionId || pending?.connectionId === connectionId) pendingConnections.delete(senderId);
     const current = connections.get(senderId);
@@ -37,6 +37,9 @@ function disconnectLiveDanmaku(senderId, connectionId = '') {
     connections.delete(senderId);
     clearInterval(current.onlineRefreshTimer);
     current.client.destroy();
+    if (onLiveEnded && connectionId === current.connectionId && current.pocketToken === settingsService.getToken()) {
+        onLiveEnded(current.liveId);
+    }
     return true;
 }
 

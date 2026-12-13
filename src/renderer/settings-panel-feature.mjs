@@ -12,6 +12,7 @@ export function createSettingsPanelFeature({
     showToast,
     translate
 }) {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     const downloadPathFields = {
         'path-danmu': 'yaya_path_danmu',
         'path-video': 'yaya_path_video',
@@ -140,7 +141,7 @@ export function createSettingsPanelFeature({
     async function refreshBilibiliLoginStatus(silent = false) {
         const revision = bilibiliLoginRevision;
         try {
-            if (!silent) setBilibiliLoginStatus('正在检查 B站登录状态...');
+            if (!silent) setBilibiliLoginStatus(`正在检查 B站登录状态${statusDots}`);
             const result = await requestBilibili('bilibili-login-status', revision);
             if (revision === bilibiliLoginRevision) renderBilibiliLoginState(result);
             return result;
@@ -158,14 +159,14 @@ export function createSettingsPanelFeature({
                 if (revision !== bilibiliLoginRevision) return;
                 if (!result?.success) throw new Error(result?.msg || 'B站登录状态检查失败');
                 if (result.loggedIn) {
-                    setBilibiliLoginQrMessage('登录成功，正在更新状态...', '#28a745');
+                    setBilibiliLoginQrMessage(`登录成功，正在更新状态${statusDots}`, '#28a745');
                     if (result.userInfo) renderBilibiliLoginState(result);
                     else await refreshBilibiliLoginStatus(true);
                     if (revision === bilibiliLoginRevision) showToast('B站登录成功');
                     return;
                 }
 
-                setBilibiliLoginQrMessage(result.msg || '等待扫码...');
+                setBilibiliLoginQrMessage(result.msg || `等待扫码${statusDots}`);
                 if (result.expired) {
                     setBilibiliLoginStatus('二维码已过期，请重新登录', '#faad14');
                     return;
@@ -184,8 +185,8 @@ export function createSettingsPanelFeature({
         stopBilibiliLoginPolling();
         const qrImage = document.getElementById('bilibili-login-qr');
         qrImage?.removeAttribute('src');
-        setBilibiliLoginStatus('正在生成 B站登录二维码...');
-        setBilibiliLoginQrMessage('正在生成二维码...');
+        setBilibiliLoginStatus(`正在生成 B站登录二维码${statusDots}`);
+        setBilibiliLoginQrMessage(`正在生成二维码${statusDots}`);
         setBilibiliLoginPanelVisible(true);
         setBilibiliActionsDisabled(true);
 
@@ -195,7 +196,7 @@ export function createSettingsPanelFeature({
             if (!result?.success || !result.qrcodeKey) throw new Error(result?.msg || 'B站二维码生成失败');
             if (qrImage && result.qrDataUrl) qrImage.src = result.qrDataUrl;
             setBilibiliLoginStatus('请使用 B站 App 扫码登录');
-            setBilibiliLoginQrMessage('等待扫码...');
+            setBilibiliLoginQrMessage(`等待扫码${statusDots}`);
             scheduleBilibiliPoll(result.qrcodeKey, revision);
         } catch (error) {
             if (revision !== bilibiliLoginRevision) return;

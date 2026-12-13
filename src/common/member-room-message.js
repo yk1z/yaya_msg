@@ -13,6 +13,12 @@
         return text;
     }
 
+    function normalizeOutgoingText(value) {
+        const text = normalizeText(value);
+        if (text.length > 5000) throw new Error('消息最多 5000 字');
+        return text;
+    }
+
     function normalizeId(value, label) {
         const normalized = String(value || '').trim();
         if (!/^\d{1,32}$/.test(normalized)) throw new Error(`缺少有效的${label}`);
@@ -51,7 +57,7 @@
     }
 
     function buildSendOptions({ serverId, channelId, text, userInfo, bubbleId = '0', channelRole = '0', monthCardBadge = null } = {}) {
-        const normalizedText = normalizeText(text);
+        const normalizedText = normalizeOutgoingText(text);
         return {
             serverId: normalizeId(serverId, 'Server ID'),
             channelId: normalizeId(channelId, 'Channel ID'),
@@ -68,7 +74,7 @@
     }
 
     function buildReplyOptions({ serverId, channelId, text, reply, userInfo, bubbleId = '0', channelRole = '0', monthCardBadge = null } = {}) {
-        const normalizedText = normalizeText(text);
+        const normalizedText = normalizeOutgoingText(text);
         const replyMessageId = String(reply?.msgIdClient || '').trim();
         if (!replyMessageId) throw new Error('缺少被回复消息 ID');
         const replyName = String(reply?.senderName || '').trim() || '用户';
@@ -115,6 +121,7 @@
         buildDeletePayload,
         buildReplyOptions,
         buildSendOptions,
+        normalizeOutgoingText,
         normalizeText
     };
 });

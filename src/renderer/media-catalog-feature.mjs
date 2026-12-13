@@ -1061,7 +1061,7 @@ export function createMediaCatalogFeature({
             && getMode() === mode && getPlaybackRevision() === viewToken
             && getAccountGeneration() === accountGeneration;
 
-        vodLoading.textContent = window.YayaRendererUtils.t('正在加载直播列表…');
+        vodLoading.textContent = window.YayaRendererUtils.t(isWebRuntime ? '正在加载直播列表…' : '正在加载直播列表');
         vodLoading.style.display = 'block';
         currentLiveListRaw = [];
         liveListContainer.replaceChildren();
@@ -1211,8 +1211,87 @@ export function createMediaCatalogFeature({
         }
     }
 
+    const liveCoverSources = new WeakMap();
+    const liveCoverCache = new Map();
+    let liveCoverObserver = null;
+
+    function displayLiveThumbnail(image, original, thumbnail) {
+        image.addEventListener('error', () => {
+            liveCoverCache.delete(original);
+            if (image.isConnected) image.src = original;
+        }, { once: true });
+        image.src = thumbnail;
+    }
+
+    async function loadLiveCover(image, original) {
+        let thumbnail;
+        try {
+            const result = await invoke('cache-image-thumbnail', { url: original, width: 160 });
+            if (result?.success && result.url) thumbnail = result.url;
+        } catch (error) {
+            window.YayaRendererUtils?.reportIgnoredError?.(error, 'live-cover:thumbnail');
+        }
+        if (!image.isConnected) return;
+        if (thumbnail) {
+            if (liveCoverCache.size >= 128) liveCoverCache.delete(liveCoverCache.keys().next().value);
+            liveCoverCache.set(original, thumbnail);
+            displayLiveThumbnail(image, original, thumbnail);
+        } else {
+            image.src = original;
+        }
+    }
+
+    function prepareLiveCover(image, original) {
+        image.decoding = 'async';
+        if (isWebRuntime || !/^https:\/\/(?:source3?\.48\.cn|static\.meet48\.xyz)\//i.test(original)
+            || typeof invoke !== 'function' || typeof IntersectionObserver !== 'function') {
+            image.loading = 'lazy';
+            image.src = original;
+            return;
+        }
+
+        const wrapper = document.createElement('span');
+        wrapper.style.display = 'flex';
+        wrapper.draggable = true;
+        image.draggable = false;
+        image.replaceWith(wrapper);
+        wrapper.appendChild(image);
+        wrapper.addEventListener('dragstart', event => {
+            const transfer = event.dataTransfer;
+            if (!transfer) return;
+            const name = new URL(original).pathname.split('/').pop();
+            const extension = name.match(/\.(png|webp|gif|jpe?g|avif)$/i)?.[1].toLowerCase() || 'jpg';
+            const filename = (name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(-96) || 'cover') + '.' + extension;
+            const mime = extension === 'jpg' ? 'image/jpeg' : 'image/' + extension;
+            transfer.effectAllowed = 'copy';
+            transfer.clearData();
+            transfer.setData('DownloadURL', mime + ':' + filename + ':' + original);
+            transfer.setData('text/uri-list', original);
+            transfer.setData('text/plain', original);
+            transfer.setDragImage(image, 30, 30);
+        });
+
+        const cached = liveCoverCache.get(original);
+        if (cached) {
+            image.loading = 'lazy';
+            displayLiveThumbnail(image, original, cached);
+            return;
+        }
+
+        liveCoverObserver ??= new IntersectionObserver((entries, observer) => {
+            for (const { target, isIntersecting } of entries) {
+                if (!isIntersecting || !target.isConnected) continue;
+                observer.unobserve(target);
+                void loadLiveCover(target, liveCoverSources.get(target));
+            }
+        }, { rootMargin: '120px 0px' });
+        liveCoverSources.set(image, original);
+        liveCoverObserver.observe(image);
+    }
+
     function renderLiveList(list) {
         const liveListContainer = document.getElementById('live-list-container');
+        liveCoverObserver?.disconnect();
         liveListContainer.className = 'live-card-grid';
         liveListContainer.replaceChildren();
         list.forEach(item => {
@@ -1235,11 +1314,13 @@ export function createMediaCatalogFeature({
             }
             card.innerHTML = `
                 <div class="live-badge ${typeClass}">${typeText}</div>
-                <img src="${escapeHtml(cover)}" title="${window.desktop && window.desktop.platform !== 'web' ? '独立窗口播放' : '点击播放'}" style="cursor: pointer;">
+                <img width="60" height="60" alt="" title="${window.desktop && window.desktop.platform !== 'web' ? '独立窗口播放' : '点击播放'}" style="cursor: pointer;">
                 <div class="name">${escapeHtml(item.userInfo?.nickname || item.nickname || "未知成员")}</div>
                 <div class="title">${escapeHtml(item.title)}</div>
             `;
-            card.querySelector('img').onclick = event => {
+            const image = card.querySelector('img');
+            prepareLiveCover(image, cover);
+            image.onclick = event => {
                 if (!window.desktop || window.desktop.platform === 'web') {
                     void directToPotPlayer(event, String(item.liveId), isMeetItem ? 'meet48' : 'pocket');
                     return;

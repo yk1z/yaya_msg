@@ -1,4 +1,5 @@
 (function () {
+    const statusEllipsis = window.desktop?.platform === 'web' ? '…' : '';
     let session = null;
     const el = id => document.getElementById(id);
     const ids = { modal: 'pocket-registration-modal', form: 'pocket-registration-form', password: 'registration-password',
@@ -12,7 +13,7 @@
         el(ids.password).required = !loginOnly; el(ids.confirmation).required = !loginOnly;
         for (const id of [ids.password, ids.confirmation, ids.agreement]) el(id).disabled = session.busy;
         el(ids.submit).disabled = session.busy;
-        el(ids.submit).textContent = session.busy ? (loginOnly ? '正在登录…' : '正在注册…') : loginOnly ? '重试登录' : '注册并登录';
+        el(ids.submit).textContent = session.busy ? (loginOnly ? `正在登录${statusEllipsis}` : `正在注册${statusEllipsis}`) : loginOnly ? '重试登录' : '注册并登录';
     }
     function close() {
         session = null;
@@ -55,7 +56,7 @@
                 state.registered = true;
             }
             el(ids.password).value = ''; el(ids.confirmation).value = '';
-            render(); status.textContent = state.uncertain ? '正在尝试登录…' : '注册成功，正在登录…';
+            render(); status.textContent = state.uncertain ? `正在尝试登录${statusEllipsis}` : `注册成功，正在登录${statusEllipsis}`;
             const response = await state.context.invoke('login-by-password', { ...state.input, pa, encryptedPassword: state.encryptedPassword });
             if (!active(state)) return;
             if (window.YayaPocketRegistration.loginResultKind(response, state.input.clientProfile) !== 'success') {

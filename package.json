@@ -1,6 +1,6 @@
 {
   "name": "yaya_msg",
-  "version": "3.6.1",
+  "version": "3.7.0",
   "description": "牙牙消息",
   "homepage": "https://github.com/yk1z/yaya_msg",
   "main": "main.js",
@@ -70,6 +70,7 @@
       "src/main/**/*",
       "src/common/**/*",
       "src/renderer/*.css",
+      "src/renderer/fonts/**/*",
       "src/renderer/renderer-utils.js",
       "src/renderer/desktop-media-loader.js",
       "src/renderer/theme-init.js",

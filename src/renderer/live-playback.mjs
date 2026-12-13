@@ -31,15 +31,15 @@ export function installLivePlayback({
     showToast, getTeamStyle, openExternal, openMediaInExternalPlayer, getPreferredExternalPlayerName,
     downloadStatusMap, mediaCatalog, backToLiveList, activateMediaPlaybackPage,
     getCurrentMode, getCurrentViewName, getCurrentPlayingItem, setCurrentPlayingItem, getPlaybackViewToken,
-    getLiveAnnouncementDismissed, setLiveAnnouncementDismissed, getArt, setArt, getNimInstance, setNimInstance,
+    getArt, setArt, getNimInstance, setNimInstance,
     getSelectedLiveGiftId, setSelectedLiveGiftId, disconnectLiveDanmu, initArtLiveDanmu, loadTimelineSubtitleText,
     renderDanmuListUI, resetTimelinePanel, stopRoomRadio, syncDanmuHighlight
 }) {
     const factories = window.YayaRendererFeatures;
     const common = { ipcRenderer, fetchPocketAPI, showToast };
-    const tools = factories.createLiveToolsFeature({
+    const { createLiveAnnouncementHandler, ...tools } = factories.createLiveToolsFeature({
         ...common, getAppToken: getCurrentAppToken, getArt, getCurrentMode, getCurrentViewName,
-        getCurrentPlayingItem, getPlaybackViewToken, getLiveAnnouncementDismissed, setLiveAnnouncementDismissed,
+        getCurrentPlayingItem, getPlaybackViewToken,
         getMemberData: () => window.memberData || [],
         loadMemberData, getPinyinInitials, getTeamStyle
     });
@@ -56,7 +56,7 @@ export function installLivePlayback({
     });
     const player = factories.createPlayerCoreFeature({
         ...common, getArt, setArt, getNimInstance, setNimInstance, getCurrentPlayingItem, setCurrentPlayingItem, getPlaybackViewToken,
-        getSelectedLiveGiftId, setSelectedLiveGiftId, getLiveAnnouncementDismissed, setLiveAnnouncementDismissed,
+        getSelectedLiveGiftId, setSelectedLiveGiftId, createLiveAnnouncementHandler,
         disconnectLiveDanmu, initArtLiveDanmu, loadTimelineSubtitleText, renderDanmuListUI, resetTimelinePanel,
         stopRoomRadio, syncDanmuHighlight, activateMediaPlaybackPage, parsePocketDanmu,
         fetchDanmuNative: replay.fetchDanmuNative,

@@ -106,7 +106,7 @@ async function openDetachedWindow(context, key, { position } = {}) {
     const isMac = process.platform === 'darwin';
     let backgroundColor = '#f7f8fa';
     try {
-        if (settingsService.readSettings().theme === 'dark') backgroundColor = '#141a22';
+        if (settingsService.readSettings().theme === 'dark') backgroundColor = '#12151a';
     } catch (_) {                                                         }
     const placement = {};
     if (position) {

@@ -117,12 +117,13 @@ export async function checkMaskwordText() {
 
 
 async function checkNetworkStatus() {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     const display = document.getElementById('ip-info-display');
     const btn = document.getElementById('btn-check-ip');
 
     btn.disabled = true;
     btn.innerText = window.YayaRendererUtils.t('检测中');
-    display.innerHTML = '<div class="spinner"></div><span style="margin-left:10px;">正在查询网络信息...</span>';
+    display.innerHTML = `<div class="spinner"></div><span style="margin-left:10px;">正在查询网络信息${statusDots}</span>`;
     display.style.display = 'flex';
 
     try {

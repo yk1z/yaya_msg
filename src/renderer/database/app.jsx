@@ -4,6 +4,8 @@
         import { pinyin } from 'pinyin-pro';
         import { loadProfilePhotoHistory, selectProfilePhotoHistory } from './profile-photo-history.mjs';
         import { Search, Users, Upload, Heart, MapPin, Calendar, Hash, X, Layers, ChevronDown, Check, Cake, Trophy, FileText, Clock, ArrowUpCircle, LogOut, GraduationCap, Copy, Moon, Sun, List, UserSquare2, Sparkles, TrendingUp, TrendingDown, Minus, Music, Disc, AlertCircle, Mic2, Loader2, ExternalLink, ClipboardCopy, Star, Ruler, Droplet, UserCircle, CalendarDays, Activity } from 'lucide-react';
+        const statusDots = window.desktop?.platform === 'web' ? '...' : '';
+        const statusEllipsis = window.desktop?.platform === 'web' ? '…' : '';
         const DEMO_DATA = [];
         const DATABASE_UI_STATE_KEY = 'yaya_database_ui_state_v1';
         const DATABASE_DEFAULT_MESSAGES = {
@@ -696,7 +698,7 @@
                             {loading ? (
                                 <div className="flex flex-col items-center justify-center h-40">
                                     <Loader2 className="w-8 h-8 text-pink-500 animate-spin mb-2" />
-                                    <p className="text-gray-500 text-sm">{t('正在加载歌词...')}</p>
+                                    <p className="text-gray-500 text-sm">{t(`正在加载歌词${statusDots}`)}</p>
                                 </div>
                             ) : error ? (
                                 <div className="flex flex-col items-center justify-center h-40 text-gray-400">
@@ -817,7 +819,7 @@
                 return () => document.removeEventListener('mousedown', handleClickOutside);
             }, []);
 
-            const selectedOption = options.find(opt => opt.value === value) || options[0] || { label: t('加载中...'), value: '' };
+            const selectedOption = options.find(opt => opt.value === value) || options[0] || { label: t(`加载中${statusDots}`), value: '' };
 
             return (
                 <div className="relative w-full sm:w-auto min-w-[120px]" ref={dropdownRef}>
@@ -888,7 +890,7 @@
             return (
                 <div>
                     <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3 flex items-center dark:text-gray-500"><UserSquare2 className="w-3.5 h-3.5 mr-1.5" />{t('历史公式照')}</h4>
-                    {state.loading ? <p className="text-sm text-gray-500 dark:text-gray-400">{t('正在加载历史公式照…')}</p>
+                    {state.loading ? <p className="text-sm text-gray-500 dark:text-gray-400">{t(`正在加载历史公式照${statusEllipsis}`)}</p>
                         : state.error ? <div className="text-sm text-gray-500 dark:text-gray-400">{t('历史公式照暂时无法加载')} <button type="button" onClick={() => setAttempt(value => value + 1)} className="font-bold text-purple-600 dark:text-purple-400">{t('重试')}</button></div>
                         : state.photos.length === 0 ? <p className="text-sm text-gray-500 dark:text-gray-400">{t('暂无历史公式照')}</p>
                         : <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -1739,7 +1741,7 @@
                                                     </div>
                                                     <input
                                                         type="text"
-                                                        placeholder={t('搜索成员姓名、拼音、首字母或期数...')}
+                                                        placeholder={t(`搜索成员姓名、拼音、首字母或期数${statusDots}`)}
                                                         className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
                                                         value={searchTerm}
                                                         onChange={(e) => setSearchTerm(e.target.value)}
@@ -1824,7 +1826,7 @@
                                             </div>
                                             <input
                                                 type="text"
-                                                placeholder={t('搜索成员姓名、拼音或首字母...')}
+                                                placeholder={t(`搜索成员姓名、拼音或首字母${statusDots}`)}
                                                 className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
                                                 value={electionSearch}
                                                 onChange={(e) => setElectionSearch(e.target.value)}
@@ -1912,7 +1914,7 @@
                                             </div>
                                             <input
                                                 type="text"
-                                                placeholder={t('搜索公演名称、拼音或首字母...')}
+                                                placeholder={t(`搜索公演名称、拼音或首字母${statusDots}`)}
                                                 className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
                                                 value={stageSearch}
                                                 onChange={(e) => setStageSearch(e.target.value)}
@@ -1980,7 +1982,7 @@
                                             </div>
                                             <input
                                                 type="text"
-                                                placeholder={t('搜索专辑、歌曲、拼音或首字母...')}
+                                                placeholder={t(`搜索专辑、歌曲、拼音或首字母${statusDots}`)}
                                                 className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
                                                 value={albumSearch}
                                                 onChange={(e) => setAlbumSearch(e.target.value)}

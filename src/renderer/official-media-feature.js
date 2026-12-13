@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createOfficialMediaFeature = function createOfficialMediaFeature(deps) {
@@ -810,7 +811,7 @@
                     isAudioLoading = false;
                     return;
                 }
-                container.innerHTML = '<div class="empty-state" style="grid-column: 1 / -1;">正在连接服务器...</div>';
+                container.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">正在连接服务器${statusDots}</div>`;
             }
 
             let currentCtime = startCtime;
@@ -934,7 +935,7 @@
                     document.getElementById('audio-player-cover').src = coverUrl;
                     document.getElementById('audio-player-title').innerText = title;
                     const subTitleEl = document.getElementById('audio-player-subtitle');
-                    subTitleEl.innerText = window.YayaRendererUtils.t('正在解析地址...');
+                    subTitleEl.innerText = window.YayaRendererUtils.t(`正在解析地址${statusDots}`);
 
                     const cleanPath = filePath.startsWith('/') ? filePath.substring(1) : filePath;
 
@@ -991,7 +992,7 @@
                         currentUrlIndex++;
                         if (currentUrlIndex < tryUrls.length) {
                             console.log(`[电台播放] 节点失效，尝试备用线路 (${currentUrlIndex + 1}/${tryUrls.length})`);
-                            subTitleEl.innerText = window.YayaRendererUtils.t(`切换线路 (${currentUrlIndex + 1}/${tryUrls.length})...`);
+                            subTitleEl.innerText = window.YayaRendererUtils.t(`切换线路 (${currentUrlIndex + 1}/${tryUrls.length})${statusDots}`);
 
                             audioEl.src = tryUrls[currentUrlIndex];
                             if (shouldAutoplay) {
@@ -1052,6 +1053,20 @@
             return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
         }
 
+        function getVolumeIconSvg(level) {
+            const waves = level === 'high'
+                ? '<path d="M15 8.5a4.5 4.5 0 0 1 0 7" /><path d="M18 6a8 8 0 0 1 0 12" />'
+                : level === 'low'
+                    ? '<path d="M15 9.5a3.5 3.5 0 0 1 0 5" />'
+                    : '<path d="M15.5 9l5 5" /><path d="M20.5 9l-5 5" />';
+            return `
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 10v4h4l5 4V6L8 10H4z" />
+                    ${waves}
+                </svg>
+            `;
+        }
+
         let isCustomAudioUISetup = false;
 
         function initCustomAudioUI() {
@@ -1069,20 +1084,6 @@
             const volumeIcon = document.getElementById('audio-volume-icon');
             const volumeBar = document.getElementById('audio-volume-bar');
             setupAudioProgramMediaSession();
-
-            const getAudioProgramVolumeIconSvg = (level) => {
-                const waves = level === 'high'
-                    ? '<path d="M15 8.5a4.5 4.5 0 0 1 0 7" /><path d="M18 6a8 8 0 0 1 0 12" />'
-                    : level === 'low'
-                        ? '<path d="M15 9.5a3.5 3.5 0 0 1 0 5" />'
-                        : '<path d="M15.5 9l5 5" /><path d="M20.5 9l-5 5" />';
-                return `
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4 10v4h4l5 4V6L8 10H4z" />
-                        ${waves}
-                    </svg>
-                `;
-            };
 
             updateAudioProgramPlayModeButton();
 
@@ -1273,11 +1274,11 @@
             const updateVolumeUI = (vol) => {
                 if (!volumeIcon || !volumeBar) return;
                 if (vol === 0 || audioEl.muted) {
-                    volumeIcon.innerHTML = getAudioProgramVolumeIconSvg('muted');
+                    volumeIcon.innerHTML = getVolumeIconSvg('muted');
                 } else if (vol < 0.5) {
-                    volumeIcon.innerHTML = getAudioProgramVolumeIconSvg('low');
+                    volumeIcon.innerHTML = getVolumeIconSvg('low');
                 } else {
-                    volumeIcon.innerHTML = getAudioProgramVolumeIconSvg('high');
+                    volumeIcon.innerHTML = getVolumeIconSvg('high');
                 }
                 const percent = vol * 100;
                 volumeBar.style.background = `linear-gradient(to right, var(--primary) ${percent}%, rgba(0,0,0,0.08) ${percent}%)`;
@@ -1311,7 +1312,7 @@
                 volumeIcon.addEventListener('click', () => {
                     audioEl.muted = !audioEl.muted;
                     if (audioEl.muted) {
-                        volumeIcon.innerHTML = getAudioProgramVolumeIconSvg('muted');
+                        volumeIcon.innerHTML = getVolumeIconSvg('muted');
                         volumeBar.value = 0;
                         volumeBar.style.background = `rgba(0,0,0,0.08)`;
                     } else {
@@ -1760,11 +1761,11 @@
 
             const updateVolumeUI = (vol) => {
                 if (vol === 0 || audioEl.muted) {
-                    volumeIcon.innerText = '🔇';
+                    volumeIcon.dataset.volume = 'muted';
                 } else if (vol < 0.5) {
-                    volumeIcon.innerText = '🔉';
+                    volumeIcon.dataset.volume = 'low';
                 } else {
-                    volumeIcon.innerText = '🔊';
+                    volumeIcon.dataset.volume = 'high';
                 }
                 const percent = vol * 100;
                 volumeBar.style.background = `linear-gradient(to right, var(--primary) ${percent}%, rgba(0,0,0,0.08) ${percent}%)`;
@@ -1793,7 +1794,7 @@
             volumeIcon.addEventListener('click', () => {
                 audioEl.muted = !audioEl.muted;
                 if (audioEl.muted) {
-                    volumeIcon.innerText = '🔇';
+                    volumeIcon.dataset.volume = 'muted';
                     volumeBar.value = 0;
                     volumeBar.style.background = `rgba(0,0,0,0.08)`;
                 } else {
@@ -1881,7 +1882,7 @@
 
                         audioEl.src = fullUrl;
                         titleEl.innerText = title;
-                        subTitleEl.innerText = window.YayaRendererUtils.t('正在加载音频...');
+                        subTitleEl.innerText = window.YayaRendererUtils.t(`正在加载音频${statusDots}`);
                         coverEl.src = thumbPath ? `https://source.48.cn${thumbPath}` : './icon.png';
 
                         playerBar.style.display = 'flex';

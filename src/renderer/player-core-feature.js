@@ -1,4 +1,6 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
+    const statusEllipsis = window.desktop?.platform === 'web' ? '…' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.startFlvLiveCatchUp = function startFlvLiveCatchUp(video) {
@@ -23,7 +25,7 @@
             fetchPocketAPI,
             getArt,
             getCurrentPlayingItem,
-            getLiveAnnouncementDismissed,
+            createLiveAnnouncementHandler,
             getNimInstance,
             getPlaybackViewToken,
             getSelectedLiveGiftId,
@@ -36,7 +38,6 @@
             resetTimelinePanel,
             setArt,
             setCurrentPlayingItem,
-            setLiveAnnouncementDismissed,
             setNimInstance,
             setSelectedLiveGiftId,
             showToast,
@@ -47,6 +48,7 @@
 
         let pendingLiveReconnectTimer = null;
         let playbackRequestRevision = 0;
+        let updateLiveAnnouncement = null;
         let playerStartRevision = 0;
         let liveProxyActive = false;
         let detachedLiveDanmuVisible = true;
@@ -158,8 +160,7 @@
                             <div id="live-announcement-text" style="white-space: pre-wrap; line-height: 1.4; letter-spacing: 0.5px; flex:1; min-width:0; font-weight: 500; max-height: calc(1.4em * 2); overflow-y: auto; overflow-x: hidden; padding-right: 2px;"></div>
                         </div>
                         <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-                            <button class="btn btn-secondary" onclick="event.stopPropagation(); refreshLiveAnnouncement(this);" style="width: 24px; height: 24px; padding: 0; font-size: 12px; line-height: 1; background: transparent; border: 0; box-shadow: none; color: #fa8c16; border-radius: 4px; flex-shrink: 0; cursor: pointer; transition: all 0.2s;" onmouseover="this.style.background='rgba(250,140,22,0.1)'" onmouseout="this.style.background='transparent'">↻</button>
-                            <button class="btn btn-secondary" onclick="event.stopPropagation(); closeLiveAnnouncement();" style="width: 24px; height: 24px; padding: 0; font-size: 16px; font-weight: 600; line-height: 1; background: transparent; border: 0; box-shadow: none; color: #fa8c16; border-radius: 4px; flex-shrink: 0; cursor: pointer; transition: all 0.2s;" onmouseover="this.style.background='rgba(250,140,22,0.1)'" onmouseout="this.style.background='transparent'">×</button>
+                            <button type="button" class="live-announcement-action" title="关闭公告" aria-label="关闭公告" onclick="event.stopPropagation(); closeLiveAnnouncement();"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
                         </div>
                     </div>
                 `;
@@ -169,6 +170,7 @@
         }
 
         function resetAnnouncementBar() {
+            updateLiveAnnouncement = null;
             const announcementBar = document.getElementById('live-announcement-bar');
             const textEl = document.getElementById('live-announcement-text');
 
@@ -220,8 +222,8 @@
                             <span style="font-weight: bold; margin-right: 10px;">贡献榜</span>
                         </div>
                         <div style="display: flex; align-items: center; gap: 8px;">
-                            <button class="btn btn-secondary" onclick="event.stopPropagation(); fetchLiveRank();" style="padding: 0 6px; height: 20px; font-size: 12px;">↻</button>
-                            <span id="rank-panel-arrow" style="display: inline-block; font-size: 12px; color: #999; transition: transform 0.2s; transform: rotate(0deg);">▼</span>
+                            <button type="button" class="live-rank-header-button live-rank-compact" onclick="event.stopPropagation(); fetchLiveRank();" title="刷新贡献榜" aria-label="刷新贡献榜"><span class="ui-glyph ui-glyph-refresh" aria-hidden="true"></span></button>
+                            <span id="rank-panel-arrow" style="display: inline-block; font-size: 12px; color: #999; transition: transform 0.2s; transform: rotate(0deg);"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                         </div>
                     </div>
                     <div id="live-rank-list" style="display: none; padding: 10px; border-top: 1px solid var(--border); background: var(--bg); max-height: 250px; overflow-y: auto;"></div>
@@ -367,7 +369,7 @@
 
             try {
                 if (currentArt.notice) {
-                    currentArt.notice.show = '旧版视频加载较慢，正在切换兼容模式...';
+                    currentArt.notice.show = `旧版视频加载较慢，正在切换兼容模式${statusDots}`;
                 }
                 if (player) {
                     try { player.unload(); } catch (error) { window.YayaRendererUtils.reportIgnoredError(error, 'player-core:compat-unload'); }
@@ -822,6 +824,10 @@
             const stallRecoveryDelay = streamType === 'm3u8' && window.desktop?.platform === 'web'
                 ? WEB_HLS_STALL_RECOVERY_DELAY
                 : LIVE_STALL_RECOVERY_DELAY;
+            const isSocketLive = options.isSocketLive === true;
+            let disconnectReason = '';
+            let disconnectTimer = null;
+            let hasPlayed = false;
             let recoveryAttempt = Math.max(0, Number(options.autoRecoveryAttempt) || 0);
             let disposed = false;
             let recovering = false;
@@ -848,13 +854,32 @@
                 clearStallTimer();
                 const nextAttempt = recoveryAttempt + 1;
                 console.warn(`[ArtPlayer 直播] ${reason}，自动重新加载 #${nextAttempt}`);
-                showNotice('直播卡顿，正在自动重新加载…');
+                showNotice(`直播卡顿，正在自动重新加载${statusEllipsis}`);
                 await startPlayer(sourceUrl, title, true, chatroomId, vodDanmuData, {
                     clearAuxPanels: false,
                     autoRecoveryAttempt: nextAttempt,
                     liveId,
                     isCurrent
                 });
+            };
+
+            const isPausedByUser = () => video.paused && !video.ended && (hasPlayed || video.currentTime > 0);
+            const scheduleDisconnectRecovery = () => {
+                if (!disconnectReason || disposed || recovering || disconnectTimer || isPausedByUser()) return;
+                clearStallTimer();
+                const delay = recoveryAttempt ? getLiveReconnectDelay(recoveryAttempt) : 1000;
+                disconnectTimer = setTimeout(() => {
+                    disconnectTimer = null;
+                    if (!isPausedByUser()) void reloadLive(disconnectReason);
+                }, delay);
+            };
+            const reportFailure = reason => {
+                if (!isSocketLive) return void reloadLive(reason);
+                disconnectReason = reason;
+                scheduleDisconnectRecovery();
+            };
+            const handleEnded = () => {
+                if (isSocketLive) reportFailure('直播连接已断开');
             };
 
             const markPlaybackProgress = () => {
@@ -871,7 +896,7 @@
             };
 
             const scheduleStallRecovery = (reason = '缓冲超时') => {
-                if (disposed || recovering || stallTimer || video.paused || video.ended) return;
+                if (disposed || recovering || disconnectReason || stallTimer || video.paused || video.ended) return;
                 stallTimer = setTimeout(() => {
                     stallTimer = null;
                     if (disposed || video.paused || video.ended) return;
@@ -883,15 +908,18 @@
             };
 
             const handlePlaying = () => {
+                hasPlayed = true;
                 lastProgressAt = Date.now();
                 stableProgressStartedAt = lastProgressAt;
                 clearStallTimer();
             };
             const handleWaiting = () => scheduleStallRecovery('持续缓冲');
             const handleStalled = () => scheduleStallRecovery('视频流停滞');
-            const handleError = () => void reloadLive('播放错误');
-            const handleFatalStreamError = event => void reloadLive(event?.detail?.message || '直播流错误');
+            const handleError = () => reportFailure('播放错误');
+            const handleFatalStreamError = event => reportFailure(event?.detail?.message || '直播流错误');
 
+            video.addEventListener('play', scheduleDisconnectRecovery);
+            video.addEventListener('ended', handleEnded);
             video.addEventListener('timeupdate', markPlaybackProgress);
             video.addEventListener('playing', handlePlaying);
             video.addEventListener('waiting', handleWaiting);
@@ -901,7 +929,7 @@
             if (video.yayaPendingLiveStreamError) {
                 const pendingError = String(video.yayaPendingLiveStreamError);
                 video.yayaPendingLiveStreamError = '';
-                setTimeout(() => void reloadLive(pendingError), 0);
+                setTimeout(() => reportFailure(pendingError), 0);
             }
 
             const stopLiveCatchUp = streamType === 'flv'
@@ -910,6 +938,10 @@
 
             const liveHealthTimer = setInterval(() => {
                 if (disposed || recovering || getArt() !== art || !isLivePlayerViewOpen()) return;
+                if (disconnectReason) {
+                    scheduleDisconnectRecovery();
+                    return;
+                }
                 if (video.paused || video.ended) {
                     lastProgressAt = Date.now();
                     lastVideoTime = Number(video.currentTime) || 0;
@@ -929,6 +961,9 @@
                 clearStallTimer();
                 stopLiveCatchUp?.();
                 clearInterval(liveHealthTimer);
+                clearTimeout(disconnectTimer);
+                video.removeEventListener('play', scheduleDisconnectRecovery);
+                video.removeEventListener('ended', handleEnded);
                 video.removeEventListener('timeupdate', markPlaybackProgress);
                 video.removeEventListener('playing', handlePlaying);
                 video.removeEventListener('waiting', handleWaiting);
@@ -957,13 +992,17 @@
 
             if (!splitLayout || !playerView) return;
 
-            const usesLiveDanmuLayout = mode === 'live'
+            const isLiveMode = mode === 'live'
                 || mode === 'meet-live'
                 || mode === 'open-live';
             const usesFullWidthLayout = mode === 'open-live-record'
                 || mode === 'performance-record';
 
-            if (usesLiveDanmuLayout) {
+            for (const button of document.querySelectorAll('#btn-live-rank-refresh, #live-rank-container .live-rank-compact')) {
+                button.style.display = isLiveMode ? '' : 'none';
+            }
+
+            if (isLiveMode) {
                 splitLayout.style.flexDirection = isMobileLayout ? 'column' : 'row';
                 splitLayout.style.alignItems = 'stretch';
                 if (timelineWrapper) timelineWrapper.style.display = 'none';
@@ -1255,10 +1294,6 @@
             const liveVideo = document.getElementById('live-video');
             if (liveVideo) liveVideo.style.display = 'none';
 
-            if (typeof setLiveAnnouncementDismissed === 'function') {
-                setLiveAnnouncementDismissed(false);
-            }
-
             try {
                 const isMeet48 = isMeet48Playback(mode, item);
                 const isLiveContent = isLivePlaybackMode(mode, item);
@@ -1286,20 +1321,9 @@
                     const danmuUrl = res.content.msgFilePath;
 
                     if (announcementBar) {
-                        const textEl = document.getElementById('live-announcement-text');
-                        if (textEl) {
-                            if (res.content.announcement) {
-                                textEl.innerText = res.content.announcement;
-                                announcementBar.scrollTop = 0;
-                            } else {
-                                textEl.innerHTML = '<span style="opacity: 0.6; font-style: italic;">暂无公告</span>';
-                            }
-                        }
-
-                        const dismissed = typeof getLiveAnnouncementDismissed === 'function'
-                            ? getLiveAnnouncementDismissed()
-                            : false;
-                        announcementBar.style.display = dismissed ? 'none' : 'block';
+                        const renderAnnouncement = createLiveAnnouncementHandler();
+                        renderAnnouncement(res.content.announcement);
+                        if (isLiveContent) updateLiveAnnouncement = renderAnnouncement;
                     }
 
                     if (rankContainer) {
@@ -1355,8 +1379,10 @@
             const replayId = String(liveId || '').trim();
             const rememberReplay = Boolean(replayId && !isLiveContent && window.desktop && window.desktop.platform !== 'web');
             const useDetachedLiveDanmu = isLiveContent && window.desktop?.isLiveWindow;
-            clearPlayer({ clearTimeline: isLiveContent || clearAuxPanels, clearAuxPanels });
-            const startRevision = playerStartRevision;
+            const reconnectingArt = isLiveContent && chatroomId && autoRecoveryAttempt > 0 && window.desktop?.platform !== 'web'
+                ? getArt() : null;
+            if (!reconnectingArt) clearPlayer({ clearTimeline: isLiveContent || clearAuxPanels, clearAuxPanels });
+            let startRevision = playerStartRevision;
             const isCurrentStart = () => startRevision === playerStartRevision && isCurrent();
             const container = document.getElementById('live-player-container');
             if (!container) return;
@@ -1364,19 +1390,26 @@
             const sourceUrl = url;
             if (isLiveContent) {
                 try {
-                    container.innerHTML = '<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">来自yk1z的提示：正在连接中...</div>';
+                    if (!reconnectingArt) {
+                        container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">来自yk1z的提示：正在连接中${statusDots}</div>`;
+                    }
                     const liveProxyPayload = window.desktop?.platform === 'web'
                         ? { url: sourceUrl, liveId }
                         : sourceUrl;
                     liveProxyActive = true;
                     url = await ipcRenderer.invoke('start-live-proxy', liveProxyPayload);
                     if (!isCurrentStart()) return;
-                    await new Promise(resolve => setTimeout(resolve, 1000));
+                    if (window.desktop?.platform === 'web') await new Promise(resolve => setTimeout(resolve, 1000));
                 } catch (error) {
                     if (!isCurrentStart()) return;
                     const nextAttempt = Math.max(0, Number(autoRecoveryAttempt) || 0) + 1;
                     const retryDelay = getLiveReconnectDelay(nextAttempt);
-                    container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">直播连接失败，${Math.ceil(retryDelay / 1000)} 秒后自动重试…</div>`;
+                    const message = `直播连接失败，${Math.ceil(retryDelay / 1000)} 秒后自动重试${statusEllipsis}`;
+                    if (reconnectingArt) {
+                        if (reconnectingArt.notice) reconnectingArt.notice.show = message;
+                    } else {
+                        container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">${message}</div>`;
+                    }
                     console.warn(`[ArtPlayer 直播] 连接失败，准备自动重试 #${nextAttempt}:`, error);
                     pendingLiveReconnectTimer = setTimeout(() => {
                         pendingLiveReconnectTimer = null;
@@ -1393,6 +1426,10 @@
             }
 
             if (!isCurrentStart()) return;
+            if (reconnectingArt) {
+                clearPlayer({ clearAuxPanels: false, keepLiveProxy: true });
+                startRevision = playerStartRevision;
+            }
             container.innerHTML = '<div class="artplayer-app"></div>';
             let playbackType = '';
             try {
@@ -1407,7 +1444,7 @@
                 if (!isLiveContent) throw error;
                 const nextAttempt = Math.max(0, Number(autoRecoveryAttempt) || 0) + 1;
                 const retryDelay = getLiveReconnectDelay(nextAttempt);
-                container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">播放器加载失败，${Math.ceil(retryDelay / 1000)} 秒后自动重试…</div>`;
+                container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">播放器加载失败，${Math.ceil(retryDelay / 1000)} 秒后自动重试${statusEllipsis}</div>`;
                 console.warn(`[ArtPlayer 直播] 资源加载失败，准备自动重试 #${nextAttempt}:`, error);
                 pendingLiveReconnectTimer = setTimeout(() => {
                     pendingLiveReconnectTimer = null;
@@ -1682,6 +1719,14 @@
                                 autoCleanupMinBackwardDuration: 60
                             });
 
+                            const reportLiveStreamError = message => {
+                                if (!isCurrentStart()) return;
+                                video.yayaPendingLiveStreamError = message;
+                                video.dispatchEvent(new CustomEvent('yaya:live-stream-error', { detail: { message } }));
+                            };
+                            if (isLiveContent && /^wss?:\/\//i.test(videoUrl) && window.mpegts.Events?.LOADING_COMPLETE) {
+                                player.on(window.mpegts.Events.LOADING_COMPLETE, () => reportLiveStreamError('直播连接已断开'));
+                            }
                             if (window.mpegts.Events?.ERROR) {
                                 player.on(window.mpegts.Events.ERROR, (errorType, errorDetail, errorInfo) => {
                                     const detail = String(errorInfo?.msg || errorDetail || errorType || '未知错误');
@@ -1691,10 +1736,7 @@
                                     };
                                     console.error('[播放器] FLV 加载失败:', errorType, errorDetail, errorInfo);
                                     if (isLiveContent) {
-                                        video.yayaPendingLiveStreamError = detail;
-                                        video.dispatchEvent(new CustomEvent('yaya:live-stream-error', {
-                                            detail: { message: detail }
-                                        }));
+                                        reportLiveStreamError(detail);
                                     } else {
                                         setTimeout(() => switchToCompatVodPlayback(video, videoUrl, player, detail, playbackState), 0);
                                     }
@@ -1734,7 +1776,7 @@
                 if (!isLiveContent) throw error;
                 const nextAttempt = Math.max(0, Number(autoRecoveryAttempt) || 0) + 1;
                 const retryDelay = getLiveReconnectDelay(nextAttempt);
-                container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">播放器启动失败，${Math.ceil(retryDelay / 1000)} 秒后自动重试…</div>`;
+                container.innerHTML = `<div style="color:white;display:flex;height:100%;align-items:center;justify-content:center;">播放器启动失败，${Math.ceil(retryDelay / 1000)} 秒后自动重试${statusEllipsis}</div>`;
                 console.warn(`[ArtPlayer 直播] 播放器启动失败，准备自动重试 #${nextAttempt}:`, error);
                 pendingLiveReconnectTimer = setTimeout(() => {
                     pendingLiveReconnectTimer = null;
@@ -1769,6 +1811,7 @@
                 installArtLiveRecovery(nextArt, sourceUrl, title, chatroomId, vodDanmuData, {
                     liveId,
                     streamType: playbackType,
+                    isSocketLive: /^wss?:\/\//i.test(url),
                     autoRecoveryAttempt,
                     isCurrent
                 });
@@ -1777,7 +1820,16 @@
             if (chatroomId && isLiveContent) {
                 void Promise.resolve(initArtLiveDanmu(chatroomId, nextArt, {
                     liveId,
-                    usePlayerEmitter: !useDetachedLiveDanmu
+                    usePlayerEmitter: !useDetachedLiveDanmu,
+                    onLiveAnnouncement: (text, time) => {
+                        if (!isCurrentStart() || getArt() !== nextArt) return;
+                        updateLiveAnnouncement?.(text, time);
+                    },
+                    onLiveEnded: window.desktop?.platform === 'web' ? undefined : () => {
+                        if (!isCurrentStart() || getArt() !== nextArt) return;
+                        liveDanmakuSender = null;
+                        clearPlayer({ clearTimeline: false, clearAuxPanels: false, liveEnded: true });
+                    }
                 })).then(connection => {
                     if (getArt() !== nextArt) {
                         connection?.destroy?.();
@@ -1794,6 +1846,7 @@
             }
 
             nextArt.on('ready', () => {
+                if (!isCurrentStart() || getArt() !== nextArt) return;
                 updateDanmukuEmitterCopy();
                 if (!isLiveContent) {
                     const removeInput = () => {
@@ -1831,23 +1884,26 @@
             setCurrentPlayingItem?.(null);
         }
 
-        function clearPlayer({ clearTimeline = true, clearAuxPanels = true } = {}) {
+        function clearPlayer({ clearTimeline = true, clearAuxPanels = true, keepLiveProxy = false, liveEnded = false } = {}) {
             playerStartRevision += 1;
             const currentArt = getArt();
             const nimInstance = getNimInstance();
+            const container = document.getElementById('live-player-container');
+            const history = liveEnded && window.desktop?.isLiveWindow
+                ? container?.querySelector('.detached-live-danmu') : null;
 
             if (pendingLiveReconnectTimer) {
                 clearTimeout(pendingLiveReconnectTimer);
                 pendingLiveReconnectTimer = null;
             }
-            if (liveProxyActive) {
+            if (liveProxyActive && !keepLiveProxy) {
                 liveProxyActive = false;
                 void ipcRenderer.invoke('stop-live-proxy').catch(error => {
                     window.YayaRendererUtils.reportIgnoredError(error, 'player-core:stop-live-proxy');
                 });
             }
 
-            if (typeof stopRoomRadio === 'function') {
+            if (!liveEnded && !keepLiveProxy && typeof stopRoomRadio === 'function') {
                 stopRoomRadio(false);
             }
 
@@ -1876,16 +1932,23 @@
             }
 
             if (typeof disconnectLiveDanmu === 'function') {
-                disconnectLiveDanmu();
+                disconnectLiveDanmu({ clearUi: !liveEnded });
             } else if (nimInstance) {
                 if (typeof nimInstance.destroy === 'function') nimInstance.destroy();
                 else nimInstance.disconnect();
                 setNimInstance(null);
             }
 
-            const container = document.getElementById('live-player-container');
             if (container) {
                 container.replaceChildren();
+                if (liveEnded) {
+                    const message = document.createElement('div');
+                    message.setAttribute('role', 'status');
+                    message.style.color = '#fff';
+                    message.textContent = '直播已结束';
+                    container.appendChild(message);
+                    if (history) container.appendChild(history);
+                }
             }
 
             if (clearAuxPanels) {

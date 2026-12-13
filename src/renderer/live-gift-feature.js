@@ -248,7 +248,7 @@
             container.querySelectorAll('.selected').forEach(card => card.classList.remove('selected'));
 
             if (container.children.length === 0) {
-                container.innerHTML = '<div style="padding:20px; text-align:center; color:#999; width:100%;">加载中...</div>';
+                container.innerHTML = '<div style="padding:20px; text-align:center; color:#999; width:100%;">加载中</div>';
             }
 
             let giftList = [];

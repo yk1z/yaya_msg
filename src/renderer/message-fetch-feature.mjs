@@ -6,6 +6,7 @@ export function createMessageFetchFeature({
     getMemberData, isMemberDataLoaded, loadMemberData, getPinyinInitials, memberSortLogic,
     getTeamStyle, replaceTencentEmoji, switchView, POCKET_GIFT_DATA
 }) {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     let lastNextTime = 0;
     let isAutoFetching = false;
     const ROOM_HISTORY_DAY_MS = 24 * 60 * 60 * 1000;
@@ -556,7 +557,7 @@ export function createMessageFetchFeature({
             if (typeof loadMemberData === 'function') {
                 Promise.resolve(loadMemberData()).then(() => handleAutoFetchMemberSearch(query));
             }
-            resultBox.innerHTML = '<div class="suggestion-item" style="cursor:default;color:var(--text-sub)">正在读取成员列表...</div>';
+            resultBox.innerHTML = `<div class="suggestion-item" style="cursor:default;color:var(--text-sub)">正在读取成员列表${statusDots}</div>`;
             resultBox.style.display = 'block';
             return;
         }
@@ -993,7 +994,7 @@ export function createMessageFetchFeature({
         const runButton = document.getElementById('btn-auto-fetch-now');
         if (runButton) {
             runButton.disabled = true;
-            runButton.textContent = window.YayaRendererUtils.t('抓取中...');
+            runButton.textContent = window.YayaRendererUtils.t(`抓取中${statusDots}`);
         }
 
         let addedCount = 0;
@@ -1023,7 +1024,7 @@ export function createMessageFetchFeature({
                     const roomLabel = AUTO_MESSAGE_FETCH_ROOM_LABELS[member.roomType];
                     const scopeLabel = member.messageScope === 'all' ? '全体消息' : '成员消息';
                     setAutoMessageFetchStatus(
-                        `正在抓取 ${member.name} · ${roomLabel} · ${scopeLabel}（已完成 ${completedMemberCount}/${members.length}）...`,
+                        `正在抓取 ${member.name} · ${roomLabel} · ${scopeLabel}（已完成 ${completedMemberCount}/${members.length}）${statusDots}`,
                         'running'
                     );
                     try {
@@ -1044,7 +1045,7 @@ export function createMessageFetchFeature({
                     } finally {
                         completedMemberCount += 1;
                         setAutoMessageFetchStatus(
-                            `正在并发抓取成员消息（${completedMemberCount}/${members.length}）...`,
+                            `正在并发抓取成员消息（${completedMemberCount}/${members.length}）${statusDots}`,
                             'running'
                         );
                     }
@@ -1317,7 +1318,7 @@ export function createMessageFetchFeature({
         }
 
         const loadingDiv = document.createElement('div');
-        loadingDiv.innerText = window.YayaRendererUtils.t('加载中...');
+        loadingDiv.innerText = window.YayaRendererUtils.t(`加载中${statusDots}`);
         loadingDiv.style.textAlign = 'center';
         loadingDiv.style.color = '#999';
         loadingDiv.id = 'loading-indicator';
@@ -1776,7 +1777,7 @@ export function createMessageFetchFeature({
 
                     const outputList = document.getElementById('outputList');
                     if (outputList) {
-                        outputList.innerHTML = '<div class="placeholder-tip"><h3>正在读取新数据...</h3><p>由于导出内容已更新，分析可能需要一点时间。</p></div>';
+                        outputList.innerHTML = `<div class="placeholder-tip"><h3>正在读取新数据${statusDots}</h3><p>由于导出内容已更新，分析可能需要一点时间。</p></div>`;
                     }
 
                     if (typeof window.forceReloadData === 'function') {

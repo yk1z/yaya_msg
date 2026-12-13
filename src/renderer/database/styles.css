@@ -6,7 +6,7 @@
             --db-border: rgba(203, 213, 225, 0.78);
             --db-text: #24292e;
             --db-text-sub: #667085;
-            --db-accent: #9b6a9c;
+            --db-accent: var(--desktop-accent, #9b6a9c);
         }
 
         :root[data-theme="dark"],
@@ -18,7 +18,7 @@
             --db-border: rgba(48, 54, 61, 0.62);
             --db-text: #c9d1d9;
             --db-text-sub: #8b949e;
-            --db-accent: #b583b6;
+            --db-accent: var(--desktop-accent, #b583b6);
         }
 
         .db-app {
@@ -177,7 +177,7 @@
 
         .db-app .db-member-modal {
             background:
-                radial-gradient(circle at 16% 8%, rgba(155, 106, 156, 0.07), transparent 30%),
+                radial-gradient(circle at 16% 8%, rgba(var(--desktop-accent-rgb, 155, 106, 156), 0.07), transparent 30%),
                 linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.95)) !important;
             border: 1px solid rgba(148, 163, 184, 0.45) !important;
             color: #1f2937 !important;
@@ -213,7 +213,7 @@
 
         .dark .db-app .db-member-modal {
             background:
-                radial-gradient(circle at 16% 8%, rgba(181, 131, 182, 0.13), transparent 30%),
+                radial-gradient(circle at 16% 8%, rgba(var(--desktop-accent-rgb, 181, 131, 182), 0.13), transparent 30%),
                 linear-gradient(180deg, rgba(17, 24, 39, 0.98), rgba(13, 17, 23, 0.95)) !important;
             border-color: rgba(55, 65, 81, 0.88) !important;
             color: #f3f4f6 !important;

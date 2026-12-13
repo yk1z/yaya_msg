@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createOpenLiveFeature = function createOpenLiveFeature(deps) {
@@ -400,7 +401,7 @@
 
             const requestId = Date.now() + Math.random();
             currentOpenLiveParticipantsRequestId = requestId;
-            setOpenLiveParticipantsText(`正在读取${PARTICIPANTS_LABEL}...`, true);
+            setOpenLiveParticipantsText(`正在读取${PARTICIPANTS_LABEL}${statusDots}`, true);
 
             try {
                 const result = await ipcRenderer.invoke('fetch-open-live-participants', {
@@ -467,7 +468,7 @@
 
             if (!isLoadMore) {
                 openLiveNextTime = 0;
-                container.innerHTML = '<div class="empty-state">正在加载...</div>';
+                container.innerHTML = `<div class="empty-state">正在加载${statusDots}</div>`;
                 setOpenLiveLoadMoreVisible(false);
                 setOpenLiveStatusHtml('');
             }

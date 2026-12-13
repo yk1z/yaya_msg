@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createMusicLyricsFeature = function createMusicLyricsFeature(deps) {
@@ -306,7 +307,7 @@
                 clearTimeout(currentMusicLyricsScrollResumeTimer);
                 currentMusicLyricsScrollResumeTimer = null;
             }
-            setMusicLyricsPanelState('loading', '正在读取歌词...');
+            setMusicLyricsPanelState('loading', `正在读取歌词${statusDots}`);
             bindMusicLyricsUserScroll();
 
             if (!meta || !meta.歌曲名) {

@@ -10,8 +10,6 @@
             getCurrentViewName,
             getCurrentPlayingItem,
             getPlaybackViewToken,
-            getLiveAnnouncementDismissed,
-            setLiveAnnouncementDismissed,
             getMemberData,
             loadMemberData,
             getPinyinInitials,
@@ -28,20 +26,10 @@
         let pendingClipRequest = null;
         let liveUiRevision = 0;
         const liveRankRequests = new Map();
-        const liveAnnouncementRequests = new Map();
-
-        function resetAnnouncementButton(button, request) {
-            if (liveAnnouncementRequests.get(button) !== request) return;
-            clearTimeout(request.timer);
-            button.innerText = request.originalText || '↻';
-            button.disabled = false;
-            liveAnnouncementRequests.delete(button);
-        }
 
         function invalidateLiveUiRequests() {
             liveUiRevision += 1;
             liveRankRequests.clear();
-            for (const [button, request] of liveAnnouncementRequests) resetAnnouncementButton(button, request);
         }
 
         function captureLiveUiContext() {
@@ -60,9 +48,10 @@
         const AUTO_LIVE_RECORD_ENABLED_KEY = 'yaya_auto_live_record_enabled';
         const AUTO_LIVE_RECORD_MEMBERS_KEY = 'yaya_auto_live_record_members';
         const AUTO_LIVE_RECORD_POLL_INTERVAL_MS = 3000;
-        const LIVE_START_HINT_TTL_MS = 15000;
+        const LIVE_HINT_TTL_MS = 15000;
         const IS_WEB_PLATFORM = window.desktop?.platform === 'web'
             || document.documentElement?.dataset?.platform === 'web';
+        const statusDots = IS_WEB_PLATFORM ? '...' : '';
         const CAN_AUTO_RECORD_LIVE = !IS_WEB_PLATFORM && !window.desktop?.isRoomWindow && !window.desktop?.isLiveWindow;
         let autoLiveRecordEnabled = false;
         let autoLiveRecordMembers = [];
@@ -74,6 +63,7 @@
         const autoLiveRecordRetryState = new Map();
         const autoLiveRecordMissingPolls = new Map();
         const liveStartHints = new Map();
+        const liveEndHints = new Map();
         let liveStartSubscription = null;
         let liveRecordAccount = null;
         let liveRecordGeneration = 0;
@@ -191,65 +181,27 @@
             }
         }
 
-        async function refreshLiveAnnouncement(btnElement) {
-            const currentPlayingItem = typeof getCurrentPlayingItem === 'function' ? getCurrentPlayingItem() : null;
-            if (!currentPlayingItem || !currentPlayingItem.liveId || !btnElement) return;
-
-            const previous = liveAnnouncementRequests.get(btnElement);
-            if (previous) resetAnnouncementButton(btnElement, previous);
-            const request = { originalText: btnElement.innerText, timer: null };
-            const contextIsCurrent = captureLiveUiContext();
-            const isCurrent = () => liveAnnouncementRequests.get(btnElement) === request && contextIsCurrent();
-            liveAnnouncementRequests.set(btnElement, request);
-
-            btnElement.innerText = '...';
-            btnElement.disabled = true;
-
-            try {
-                const res = await fetchPocketAPI('/live/api/v1/live/getLiveOne', JSON.stringify({
-                    liveId: currentPlayingItem.liveId
-                }));
-                if (!isCurrent()) return;
-
-                if (res && res.status === 200 && res.content) {
-                    const textEl = document.getElementById('live-announcement-text');
-                    const barEl = document.getElementById('live-announcement-bar');
-                    const newText = res.content.announcement;
-
-                    if (textEl) {
-                        if (newText) {
-                            textEl.innerText = newText;
-                        } else {
-                            textEl.innerHTML = '<span style="opacity: 0.6; font-style: italic;">暂无公告</span>';
-                        }
-                    }
-
-                    if (barEl) {
-                        const dismissed = typeof getLiveAnnouncementDismissed === 'function'
-                            ? getLiveAnnouncementDismissed()
-                            : false;
-                        barEl.style.display = dismissed ? 'none' : 'block';
-                    }
-
-                    btnElement.innerText = '✓';
-                } else {
-                    btnElement.innerText = window.YayaRendererUtils.t('失败');
-                }
-            } catch (e) {
-                if (!isCurrent()) return;
-                console.error('刷新公告失败:', e);
-                btnElement.innerText = window.YayaRendererUtils.t('失败');
-            } finally {
-                if (isCurrent()) request.timer = setTimeout(() => resetAnnouncementButton(btnElement, request), 2000);
-                else resetAnnouncementButton(btnElement, request);
-            }
+        function createLiveAnnouncementHandler() {
+            const isCurrent = captureLiveUiContext();
+            let lastTime = 0;
+            let previousText;
+            return (value, time = 0) => {
+                if (!isCurrent() || (time && time < lastTime)) return;
+                const bar = document.getElementById('live-announcement-bar');
+                const textEl = document.getElementById('live-announcement-text');
+                if (!bar || !textEl) return;
+                const text = typeof value === 'string' ? value.trim() : '';
+                if (time) lastTime = time;
+                if (text === previousText) return;
+                previousText = text;
+                textEl.textContent = text;
+                textEl.scrollTop = 0;
+                textEl.title = text && time ? '更新时间：' + new Date(time).toLocaleString() : '';
+                bar.style.display = text ? 'block' : 'none';
+            };
         }
 
         function closeLiveAnnouncement() {
-            if (typeof setLiveAnnouncementDismissed === 'function') {
-                setLiveAnnouncementDismissed(true);
-            }
-
             const barEl = document.getElementById('live-announcement-bar');
             if (barEl) {
                 barEl.style.display = 'none';
@@ -278,7 +230,7 @@
             if (modal) modal.style.display = 'flex';
             updateLiveRankModalInfo();
             if (list) {
-                list.innerHTML = '<div class="empty-state">正在加载贡献榜...</div>';
+                list.innerHTML = `<div class="empty-state">正在加载贡献榜${statusDots}</div>`;
                 list.scrollTop = 0;
             }
             return fetchLiveRank(null, 'live-rank-modal-list');
@@ -391,7 +343,7 @@
             const isCurrent = () => liveRankRequests.get(targetContainerId) === request && contextIsCurrent();
             liveRankRequests.set(targetContainerId, request);
 
-            listContainer.innerHTML = '<div style="text-align: center; color: var(--text-sub); font-size: 12px; padding: 20px;"><div class="spinner" style="width:20px;height:20px;margin:0 auto 10px;"></div>正在加载数据...</div>';
+            listContainer.innerHTML = `<div style="text-align: center; color: var(--text-sub); font-size: 12px; padding: 20px;"><div class="spinner" style="width:20px;height:20px;margin:0 auto 10px;"></div>正在加载数据${statusDots}</div>`;
 
             try {
                 const res = await ipcRenderer.invoke('fetch-live-rank', {
@@ -878,6 +830,7 @@
             autoLiveRecordRetryState.clear();
             autoLiveRecordHandledLiveIds.clear();
             autoLiveRecordMissingPolls.clear();
+            liveEndHints.clear();
             autoLiveRecordTasks.clear();
             autoLiveRecordTaskOwners.clear();
             updateAutoLiveRecordUi();
@@ -1047,7 +1000,20 @@
             const timestamp = Number(message.time);
             if (timestamp > 0 && now - (timestamp < 1e12 ? timestamp * 1000 : timestamp) > 120000) return;
             if (liveStartHints.has(message.liveId) || autoLiveRecordHandledLiveIds.has(message.liveId)) return;
-            liveStartHints.set(message.liveId, now + LIVE_START_HINT_TTL_MS);
+            liveStartHints.set(message.liveId, now + LIVE_HINT_TTL_MS);
+            requestLiveRecordPoll();
+        });
+
+        function hasLiveRecording(liveId) {
+            return autoLiveRecordRetryState.has(liveId)
+                || [...autoLiveRecordTasks.values()].some(task => task.liveId === liveId);
+        }
+
+        ipcRenderer.on('live-ended-hint', (_event, { liveId } = {}) => {
+            if (!CAN_AUTO_RECORD_LIVE || !autoLiveRecordEnabled || !liveRecordAccount
+                || liveRecordAccount.token !== getSafeToken() || !hasLiveRecording(liveId)
+                || liveEndHints.has(liveId) || autoLiveRecordMissingPolls.has(liveId)) return;
+            liveEndHints.set(liveId, Date.now() + LIVE_HINT_TTL_MS);
             requestLiveRecordPoll();
         });
 
@@ -1066,8 +1032,18 @@
             if (liveRecordCheckFailures) return liveRecordRetryDelay();
             const interrupted = [...autoLiveRecordRetryState.keys()].some(liveId =>
                 ![...autoLiveRecordTasks.values()].some(task => task.liveId === liveId));
-            const missing = [...autoLiveRecordTasks.values()].some(task => autoLiveRecordMissingPolls.get(task.liveId) > 0);
-            if (interrupted || missing || liveStartHints.size) return AUTO_LIVE_RECORD_POLL_INTERVAL_MS;
+            const missing = [...autoLiveRecordTasks.values()].some(task => autoLiveRecordMissingPolls.has(task.liveId));
+            const now = Date.now();
+            let delay = AUTO_LIVE_RECORD_POLL_INTERVAL_MS;
+            for (const [liveId, expires] of liveEndHints) {
+                if (expires <= now || !hasLiveRecording(liveId)) {
+                    liveEndHints.delete(liveId);
+                    continue;
+                }
+                const retryAt = autoLiveRecordRetryState.get(liveId)?.nextRetryAt;
+                if (retryAt > now && !autoLiveRecordMissingPolls.has(liveId)) delay = Math.min(delay, retryAt - now);
+            }
+            if (interrupted || missing || liveStartHints.size || liveEndHints.size) return delay;
             const state = liveStartSubscription;
             const covered = state && autoLiveRecordMembers.every(member => {
                 const keys = state.roomKeysByMember.get(member.id);
@@ -1135,7 +1111,7 @@
                 const task = { taskId, memberId: member.id, liveId, fileName, sessionId, recordingStartedAt: 0 };
                 autoLiveRecordTasks.set(member.id, task);
                 autoLiveRecordTaskOwners.set(taskId, member.id);
-                ensureLiveRecordDownloadTask(taskId, fileName, '自动录制中，正在连接直播流...');
+                ensureLiveRecordDownloadTask(taskId, fileName, `自动录制中，正在连接直播流${statusDots}`);
                 updateAutoLiveRecordUi();
                 renderAutoLiveRecordMembers();
                 ipcRenderer.send('start-record', {
@@ -1161,6 +1137,7 @@
             if (account) refreshLiveStartScope(account);
             if (autoLiveRecordMembers.length === 0 || !account) {
                 liveStartHints.clear();
+                liveEndHints.clear();
                 scheduleAutoLiveRecordPoll(null);
                 return;
             }
@@ -1198,7 +1175,10 @@
                         autoLiveRecordMissingPolls.delete(liveId);
                         return;
                     }
-                    autoLiveRecordMissingPolls.set(liveId, (autoLiveRecordMissingPolls.get(liveId) || 0) + 1);
+                    const previous = autoLiveRecordMissingPolls.get(liveId);
+                    const now = Date.now();
+                    if (previous && now >= previous.time && now - previous.time < AUTO_LIVE_RECORD_POLL_INTERVAL_MS) return;
+                    autoLiveRecordMissingPolls.set(liveId, { count: (previous?.count || 0) + 1, time: now });
                 });
 
                 const selectedMembers = new Map(autoLiveRecordMembers.map(member => [member.id, member]));
@@ -1214,7 +1194,8 @@
                 autoLiveRecordTasks.forEach((task, memberId) => {
                     const liveItem = selectedLiveItems.get(memberId);
                     const liveMissing = !liveItem || String(liveItem.liveId || '') !== task.liveId;
-                    if (liveMissing && (autoLiveRecordMissingPolls.get(task.liveId) || 0) >= 3) {
+                    if (liveMissing && (autoLiveRecordMissingPolls.get(task.liveId)?.count || 0) >= 3) {
+                        liveEndHints.delete(task.liveId);
                         ipcRenderer.send('stop-record', {
                             taskId: task.taskId,
                             fileName: task.fileName
@@ -1223,7 +1204,8 @@
                 });
 
                 autoLiveRecordRetryState.forEach((retryState, liveId) => {
-                    if ((autoLiveRecordMissingPolls.get(liveId) || 0) < 3) return;
+                    if ((autoLiveRecordMissingPolls.get(liveId)?.count || 0) < 3) return;
+                    liveEndHints.delete(liveId);
                     ipcRenderer.send('finalize-live-record-session', {
                         sessionId: retryState.sessionId,
                         reason: 'live-ended'
@@ -1371,11 +1353,11 @@
                 ensureLiveRecordDownloadTask(
                     currentRecordTaskId,
                     currentRecordFileName,
-                    '正在录制直播...'
+                    `正在录制直播${statusDots}`
                 );
 
                 const startDisplay = getClipElement('start-display', 'clip-start-display');
-                if (startDisplay) startDisplay.textContent = window.YayaRendererUtils.t('状态: 正在录制...');
+                if (startDisplay) startDisplay.textContent = window.YayaRendererUtils.t(`状态: 正在录制${statusDots}`);
                 if (art.notice) art.notice.show = '后台录制已开启';
                 return;
             }
@@ -1405,7 +1387,7 @@
                     taskId: currentRecordTaskId,
                     fileName
                 });
-                ensureLiveRecordDownloadTask(currentRecordTaskId, fileName, '正在停止录制...');
+                ensureLiveRecordDownloadTask(currentRecordTaskId, fileName, `正在停止录制${statusDots}`);
 
                 currentRecordTaskId = null;
                 currentRecordStartedAt = null;
@@ -1479,7 +1461,7 @@
             const request = {};
             const isCurrent = captureLiveUiContext();
             pendingClipRequest = request;
-            if (art.notice) art.notice.show = '正在获取最新视频地址...';
+            if (art.notice) art.notice.show = `正在获取最新视频地址${statusDots}`;
             let clipUrl;
             try {
                 clipUrl = await resolveFreshClipUrl(currentPlayingItem, art.option.url);
@@ -1535,7 +1517,7 @@
                     <div class="progress-container" style="margin: 5px 0;">
                         <div class="progress-fill"></div>
                     </div>
-                    <span class="download-status-text">正在准备切片...</span>
+                    <span class="download-status-text">正在准备切片${statusDots}</span>
                 </div>
             `);
             }
@@ -1576,7 +1558,7 @@
             fetchLiveRank,
             openAutoLiveRecordModal,
             openLiveRankPanel,
-            refreshLiveAnnouncement,
+            createLiveAnnouncementHandler,
             resetClipTool,
             searchAutoLiveRecordMembers,
             setClipEnd,

@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createFlipFeature = function createFlipFeature(deps) {
@@ -1159,7 +1160,7 @@
             }
             if (pagination && !background) pagination.style.display = 'none';
             if (container && !background) {
-                container.innerHTML = '<div class="empty-state" style="padding:40px;"><h3>正在同步数据...</h3><p>正在拉取所有历史记录，完成后将自动显示。</p></div>';
+                container.innerHTML = `<div class="empty-state" style="padding:40px;"><h3>正在同步数据${statusDots}</h3><p>正在拉取所有历史记录，完成后将自动显示。</p></div>`;
             }
 
             let fetchedData = [];
@@ -1756,8 +1757,8 @@
             const type = parseInt(privacyTypeVal, 10);
 
             btn.disabled = true;
-            btn.innerText = window.YayaRendererUtils.t('发送中...');
-            msgDiv.innerText = window.YayaRendererUtils.t('正在提交请求...');
+            btn.innerText = window.YayaRendererUtils.t(`发送中${statusDots}`);
+            msgDiv.innerText = window.YayaRendererUtils.t(`正在提交请求${statusDots}`);
             msgDiv.style.color = '#666';
 
             try {

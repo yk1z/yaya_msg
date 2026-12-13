@@ -1,3 +1,5 @@
+import { createGalleryThumbnails, dragOriginalImage, EMPTY_IMAGE_SRC } from './gallery-thumbnails.mjs';
+
 export function createRoomAlbumFeature(deps) {
     const {
         getAppToken,
@@ -11,7 +13,6 @@ export function createRoomAlbumFeature(deps) {
         ipcRenderer,
         showToast,
         downloadMediaFileIconMode,
-        getAlbumVideoObserver,
         getCurrentPlayingAudio,
         getCurrentPlayingVideo,
         setCurrentPlayingVideo,
@@ -19,11 +20,24 @@ export function createRoomAlbumFeature(deps) {
         openImageModal
     } = deps;
 
-    let currentRoomAlbumNextTime = 0;
-    let currentRoomAlbumChannelId = '';
-    let isFetchingRoomAlbum = false;
-    let isRoomAlbumAutoLoading = false;
-    let isBatchDownloadingRoom = false;
+    let albumQuery = null;
+    let batchDownload = null;
+    const view = document.getElementById('view-room-album');
+    const thumbnails = createGalleryThumbnails(ipcRenderer, () => view);
+    let lastScrollTop = 0;
+
+    function loadNearBottom() {
+        if (!albumQuery?.nextTime || albumQuery.request) return;
+        if (view.scrollHeight - view.clientHeight - view.scrollTop <= 240) fetchRoomAlbum(true);
+    }
+
+    view?.addEventListener('scroll', () => {
+        if (view.scrollTop > lastScrollTop) loadNearBottom();
+        lastScrollTop = view.scrollTop;
+    }, { passive: true });
+    view?.addEventListener('wheel', event => {
+        if (event.deltaY > 0 && view.scrollTop + view.clientHeight >= view.scrollHeight - 1) loadNearBottom();
+    }, { passive: true });
 
     function readStringSetting(key, fallbackValue = '') {
         if (typeof window.readStoredStringSetting === 'function') {
@@ -49,154 +63,104 @@ export function createRoomAlbumFeature(deps) {
         return document.getElementById('room-album-search-results');
     }
 
-    async function fetchAllRoomAlbum() {
-        const buttonEl = document.getElementById('btn-room-album-all');
-        const channelId = getRoomAlbumChannelId();
-        const statusEl = document.getElementById('room-album-status');
-
-        if (!channelId) {
-            showToast('请先搜索并选择成员');
-            return;
-        }
-
-        if (isRoomAlbumAutoLoading) {
-            isRoomAlbumAutoLoading = false;
-            if (buttonEl) {
-                buttonEl.innerText = window.YayaRendererUtils.t('加载全部');
-                buttonEl.style.background = '';
-                buttonEl.style.color = '';
+    function resetDownloadButton() {
+        batchDownload = null;
+        for (const [id, name] of [['btn-room-album-page', '下载本页'], ['btn-room-album-dl-all', '下载全部']]) {
+            const button = document.getElementById(id);
+            if (button) {
+                button.disabled = false;
+                button.innerText = window.YayaRendererUtils.t(name);
+                button.style.background = '';
             }
-            return;
-        }
-
-        isRoomAlbumAutoLoading = true;
-        if (buttonEl) {
-            buttonEl.innerText = window.YayaRendererUtils.t('停止加载');
-            buttonEl.style.background = '#ff4d4f';
-            buttonEl.style.color = 'white';
-        }
-
-        if (currentRoomAlbumNextTime === 0) {
-            await fetchRoomAlbum(false);
-        }
-
-        while (isRoomAlbumAutoLoading) {
-            if (!currentRoomAlbumNextTime || currentRoomAlbumNextTime === 0 || currentRoomAlbumNextTime === '0') {
-                break;
-            }
-
-            const previousCursor = currentRoomAlbumNextTime;
-            await fetchRoomAlbum(true);
-            await new Promise(resolve => setTimeout(resolve, 50));
-
-            if (currentRoomAlbumNextTime === previousCursor && currentRoomAlbumNextTime !== 0) {
-                console.warn('游标未更新，强制停止');
-                break;
-            }
-        }
-
-        isRoomAlbumAutoLoading = false;
-        if (buttonEl) {
-            buttonEl.innerText = window.YayaRendererUtils.t('加载全部');
-            buttonEl.style.background = '';
-            buttonEl.style.color = '';
-        }
-
-        if (statusEl && (!currentRoomAlbumNextTime || currentRoomAlbumNextTime === 0)) {
-            const totalCount = document.querySelectorAll('#room-album-result-container .photo-nft-card').length;
-            statusEl.innerHTML = `共获取 ${totalCount} 条 <span style="font-size:12px; color:#28a745">(已加载全部)</span>`;
         }
     }
 
-    async function downloadAllRoomAlbum() {
-        const buttonEl = document.getElementById('btn-room-album-dl-all');
-        const allDownloadButtons = document.querySelectorAll('#room-album-result-container .album-single-dl-btn');
-        const memberName = document.getElementById('room-album-member-input')?.value || '未知成员';
-
-        if (!allDownloadButtons.length) {
-            showToast('当前没有可下载的媒体，请先查询或加载内容');
+    async function downloadAllRoomAlbum(all = true) {
+        if (batchDownload) {
+            batchDownload.stopped = true;
+            batchDownload.button.innerText = window.YayaRendererUtils.t('正在停止');
             return;
         }
-
-        if (isBatchDownloadingRoom) {
-            isBatchDownloadingRoom = false;
-            if (buttonEl) buttonEl.innerText = window.YayaRendererUtils.t('正在中止...');
-            return;
+        const query = albumQuery;
+        if (!query || (!query.files.length && !(all && (query.request || query.nextTime)))) {
+            return showToast('当前没有可下载的媒体');
         }
+        const pageButton = document.getElementById('btn-room-album-page');
+        const allButton = document.getElementById('btn-room-album-dl-all');
+        const button = all ? allButton : pageButton;
+        const other = all ? pageButton : allButton;
+        const task = { button, stopped: false };
+        const current = () => batchDownload === task && !task.stopped && albumQuery === query;
+        batchDownload = task;
+        other.disabled = true;
+        button.style.background = '#ff4d4f';
+        button.innerText = window.YayaRendererUtils.t('停止下载');
+        const folder = '【' + query.memberName + '】房间相册';
+        const snapshot = all ? null : query.files.slice();
+        let success = 0;
+        let failed = 0;
 
-        let currentMediaDir = readStringSetting('yaya_path_media', '');
-        if (!currentMediaDir) {
-            showToast('尚未设置相册下载路径，请选择一个保存文件夹');
-            try {
-                const selectedPath = await ipcRenderer.invoke('dialog-open-directory');
-                if (selectedPath) {
-                    writeStringSetting('yaya_path_media', selectedPath);
-                    const pathInput = document.getElementById('path-media');
-                    if (pathInput) pathInput.value = selectedPath;
-                    showToast('路径设置成功，开始一键下载');
-                } else {
-                    showToast('已取消批量下载 (未选择文件夹)');
-                    return;
+        async function downloadPage(files) {
+            let next = 0;
+            async function worker() {
+                while (current() && next < files.length) {
+                    const { url, filename } = files[next++];
+                    let saved = false;
+                    for (let attempt = 0; attempt < 2 && current(); attempt++) {
+                        try {
+                            saved = await downloadMediaFileIconMode(url, filename, null, '', 'media', folder);
+                        } catch (error) {
+                            window.YayaRendererUtils.reportIgnoredError?.(error, 'album:download');
+                        }
+                        if (saved) break;
+                        if (!attempt && current()) await new Promise(resolve => setTimeout(resolve, 500));
+                    }
+                    if (!current()) return;
+                    if (saved) success++;
+                    else failed++;
+                    button.innerText = window.YayaRendererUtils.t('停止 (' + (success + failed) + ')');
                 }
-            } catch (error) {
-                console.error('打开文件夹选择框失败:', error);
-                showToast('无法打开系统选择框，请先前往“设置”手动配置路径。');
-                return;
             }
+            await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
         }
 
-        const folderName = `【${memberName}】房间相册`;
-        isBatchDownloadingRoom = true;
-        const originalText = '一键下载';
-        const originalBg = '';
-        let successCount = 0;
-        let failCount = 0;
-
-        if (buttonEl) buttonEl.style.background = '#ff4d4f';
-
-        for (let index = 0; index < allDownloadButtons.length; index++) {
-            if (!isBatchDownloadingRoom) {
-                showToast('批量下载已中止');
-                break;
+        try {
+            if (!readStringSetting('yaya_path_media', '')) {
+                const selected = await ipcRenderer.invoke('dialog-open-directory');
+                if (!current() || !selected) return;
+                writeStringSetting('yaya_path_media', selected);
+                const input = document.getElementById('path-media');
+                if (input) input.value = selected;
             }
-
-            const singleButton = allDownloadButtons[index];
-            const url = singleButton.getAttribute('data-url');
-            const filename = singleButton.getAttribute('data-filename');
-
-            if (buttonEl) buttonEl.innerText = window.YayaRendererUtils.t(`点击停止 (${index + 1}/${allDownloadButtons.length})`);
-
-            const isSuccess = await downloadMediaFileIconMode(url, filename, singleButton, singleButton.innerHTML, 'media', folderName);
-            if (isSuccess) successCount++;
-            else failCount++;
-
-            if (!isBatchDownloadingRoom) {
-                showToast('批量下载已中止');
-                break;
-            }
-
-            await new Promise(resolve => setTimeout(resolve, 400));
-        }
-
-        isBatchDownloadingRoom = false;
-
-        if (buttonEl) {
-            if (failCount === 0) {
-                buttonEl.innerText = window.YayaRendererUtils.t(`结束 (共${successCount}个)`);
-                buttonEl.style.background = '#52c41a';
+            if (all && query.request) await query.request;
+            if (!current()) return;
+            if (!query.loaded) return showToast('相册尚未加载成功，请重试');
+            if (all) {
+                const state = {
+                    ...query, seen: new Set(query.seen), filenames: new Set(query.filenames),
+                    cursors: new Set(query.cursors)
+                };
+                await downloadPage(query.files.slice());
+                while (current() && state.nextTime) {
+                    const page = await readAlbumPage(state);
+                    if (!current()) return;
+                    await downloadPage(collectAlbumFiles(page, state));
+                }
+                if (current() && state.repeated) throw new Error('分页重复，未能确认已下载全部');
             } else {
-                buttonEl.innerText = window.YayaRendererUtils.t(`结束 (成功${successCount}, 失败${failCount})`);
-                buttonEl.style.background = '#fa8c16';
+                await downloadPage(snapshot);
             }
-
-            setTimeout(() => {
-                if (!isBatchDownloadingRoom) {
-                    buttonEl.innerText = originalText;
-                    buttonEl.style.background = originalBg;
-                }
-            }, 3000);
+            if (current()) showToast('下载结束：成功 ' + success + '，失败 ' + failed);
+        } catch (error) {
+            if (current()) showToast('下载中断：' + error.message + '（已成功 ' + success + '）');
+        } finally {
+            if (batchDownload === task) {
+                if (task.stopped) showToast('已停止批量下载');
+                resetDownloadButton();
+            }
         }
     }
+
 
     function handleRoomAlbumSearch(keyword) {
         const resultBox = getRoomAlbumSearchResultBox();
@@ -236,7 +200,7 @@ export function createRoomAlbumFeature(deps) {
                 : '';
 
             return `<div class="suggestion-item"
-                             onclick="selectRoomAlbumMember('${member.ownerName}', '${member.channelId}', '${member.yklzId || ''}')"
+                             onclick="selectRoomAlbumMember('${member.ownerName}', '${member.channelId || ''}', '${member.yklzId || ''}')"
                              style="display: flex; justify-content: space-between; align-items: center;">
                             <span style="font-weight:bold; ${baseStyle}">${member.ownerName}</span>
                             <span class="team-tag" style="${baseStyle} ${colorStyle}">${member.team}</span>
@@ -257,96 +221,103 @@ export function createRoomAlbumFeature(deps) {
         }
         applyRoomAlbumChannelValue();
         if (resultBox) resultBox.style.display = 'none';
+        return fetchRoomAlbum(false);
     }
 
-    async function fetchRoomAlbum(isLoadMore) {
+    function resetRoomAlbum() {
+        thumbnails.reset();
+        albumQuery?.videoObserver?.disconnect();
+        view?.querySelectorAll('video[src]').forEach(releaseVideo);
+        if (batchDownload) batchDownload.stopped = true;
+        resetDownloadButton();
+        lastScrollTop = 0;
+        if (view) view.scrollTop = 0;
+        albumQuery = null;
         const container = document.getElementById('room-album-result-container');
-        const channelId = getRoomAlbumChannelId();
-        const token = getAppToken ? getAppToken() : (typeof window.getAppToken === 'function' ? window.getAppToken() : '');
-        const statusEl = document.getElementById('room-album-status');
-
-        if (!token) {
-            showToast('请先在“账号设置”中登录');
-            return;
-        }
-
-        if (!channelId || channelId === 'undefined') {
-            showToast('请先搜索成员，或手动输入房间 Channel ID');
-            return;
-        }
-
-        if (!container || isFetchingRoomAlbum) return;
-        isFetchingRoomAlbum = true;
-
-        isLoadMore = Boolean(isLoadMore && currentRoomAlbumChannelId === channelId);
-
-        if (typeof window.syncWebRoomAlbumRoute === 'function') {
-            window.syncWebRoomAlbumRoute(channelId);
-        }
-
-        if (!isLoadMore) {
-            currentRoomAlbumNextTime = 0;
-            container.innerHTML = '<div class="empty-state">正在抓取房间相册...</div>';
+        if (container) {
+            container.replaceChildren();
             container.className = '';
-            if (statusEl) statusEl.innerText = '';
         }
+        const status = document.getElementById('room-album-status');
+        if (status) status.textContent = '';
+    }
 
+    function fetchRoomAlbum(isLoadMore) {
+        const container = document.getElementById('room-album-result-container');
+        if (!container) return;
+        const channelId = getRoomAlbumChannelId();
+        const token = getAppToken ? getAppToken() : window.getAppToken?.();
+        if (!isLoadMore || albumQuery?.channelId !== channelId || albumQuery?.token !== token) {
+            resetRoomAlbum();
+            if (!channelId || channelId === 'undefined') {
+                container.innerHTML = '<div class="empty-state">该成员暂无此房间</div>';
+                return;
+            }
+            if (!token) return showToast('请先在“账号设置”中登录');
+            albumQuery = {
+                channelId, token, loaded: false, nextTime: 0, request: null,
+                memberName: document.getElementById('room-album-member-input')?.value || '成员',
+                files: [], cursors: new Set(), seen: new Set(), filenames: new Set(), videoObserver: null
+            };
+            window.syncWebRoomAlbumRoute?.(channelId);
+            container.innerHTML = '<div class="empty-state">正在加载房间相册</div>';
+        }
+        const query = albumQuery;
+        if (query.request) return query.request;
+        if (query.loaded && !query.nextTime) return;
+        query.request = loadRoomAlbumPage(query, container).finally(() => {
+            query.request = null;
+        });
+        return query.request;
+    }
+
+    async function readAlbumPage(state) {
+        const { channelId, token, nextTime } = state;
+        const result = await ipcRenderer.invoke('fetch-room-album', {
+            token, pa: window.getPA?.() || null, channelId, nextTime
+        });
+        if (!result?.success || !result.content) throw new Error(result?.msg || '未知错误');
+
+        const list = normalizeRoomAlbumList(result.content);
+        const cursor = result.content.nextTime;
+        state.cursors.add(String(nextTime));
+        const hasMore = list.length && cursor && cursor !== '0';
+        state.repeated = Boolean(hasMore && state.cursors.has(String(cursor)));
+        state.nextTime = hasMore && !state.repeated ? cursor : 0;
+        return list;
+    }
+
+    async function loadRoomAlbumPage(query, container) {
+        const statusEl = document.getElementById('room-album-status');
         try {
-            const pa = window.getPA ? window.getPA() : null;
-            const result = await ipcRenderer.invoke('fetch-room-album', {
-                token,
-                pa,
-                channelId,
-                nextTime: currentRoomAlbumNextTime
-            });
-
-            if (!result?.success || !result.content) {
-                if (!isLoadMore) {
-                    container.innerHTML = `<div class="placeholder-tip"><h3>加载失败</h3><p>${result?.msg || '未知错误'}</p></div>`;
-                }
-                return;
-            }
-
-            currentRoomAlbumChannelId = channelId;
-
-            console.log('房间相册 API 返回数据:', result.content);
-            const list = normalizeRoomAlbumList(result.content);
-            if (result.content.nextTime !== undefined) {
-                currentRoomAlbumNextTime = result.content.nextTime;
-            }
-
-            if (!isLoadMore) {
+            const list = await readAlbumPage(query);
+            if (albumQuery !== query) return;
+            if (!query.loaded) {
                 container.replaceChildren();
-            }
-
-            if (!list || !list.length) {
-                if (!isLoadMore) {
+                query.loaded = true;
+                if (!list.length) {
                     container.innerHTML = '<div class="empty-state">该房间暂无照片/视频记录</div>';
+                    return;
                 }
-                if (statusEl && !isRoomAlbumAutoLoading) statusEl.innerText = window.YayaRendererUtils.t('已到底部');
-                return;
-            }
-
-            if (!isLoadMore) {
                 container.className = 'photo-card-grid';
             }
-
-            renderRoomAlbumItems(list, container);
-            const totalCount = container.querySelectorAll('.photo-nft-card').length;
-
-            if (!currentRoomAlbumNextTime || currentRoomAlbumNextTime === 0) {
-                if (statusEl && !isRoomAlbumAutoLoading) statusEl.innerText = window.YayaRendererUtils.t(`共获取 ${totalCount} 条 (已到底部)`);
-            } else if (statusEl) {
-                statusEl.innerText = window.YayaRendererUtils.t(`已获取 ${totalCount} 条...`);
+            const files = collectAlbumFiles(list, query);
+            query.files.push(...files);
+            renderRoomAlbumItems(files, container, query);
+            if (statusEl) {
+                const total = container.childElementCount;
+                statusEl.innerText = window.YayaRendererUtils.t(query.nextTime
+                    ? `已获取 ${total} 条` : `共获取 ${total} 条 (已到底部)`);
             }
         } catch (error) {
-            if (!isLoadMore) {
-                container.innerHTML = `<div class="placeholder-tip"><h3>发生错误</h3><p>${error.message}</p></div>`;
-            }
-        } finally {
-            isFetchingRoomAlbum = false;
+            if (albumQuery !== query) return;
+            if (query.loaded) return showToast(error.message);
+            container.innerHTML = '<div class="placeholder-tip"><h3>加载失败</h3><p></p></div>';
+            container.querySelector('p').textContent = error.message;
         }
     }
+
+    window.addEventListener('yaya:account-state-changed', resetRoomAlbum);
 
     function normalizeRoomAlbumList(content) {
         if (Array.isArray(content)) {
@@ -387,22 +358,42 @@ export function createRoomAlbumFeature(deps) {
         }
     }
 
-    function renderRoomAlbumItems(list, container) {
-        const memberName = document.getElementById('room-album-member-input')?.value || '成员';
+    function collectAlbumFiles(list, query) {
+        const { memberName } = query;
+        const files = [];
 
         list.forEach(item => {
             const bodyObj = parseRoomAlbumBody(item);
             if (!bodyObj) return;
 
             const isVideo = item.sourceType === 'VIDEO';
-            const safeUrl = bodyObj.url || '';
+            const rawUrl = String(bodyObj.url || '').trim();
+            if (!rawUrl) return;
+            const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : window.YayaRendererUtils.normalize48Url?.(rawUrl);
             if (!safeUrl) return;
+            const id = item.msgIdClient || item.msgIdServer || item.msgId || item.id;
+            const key = id ? 'id:' + id : JSON.stringify([safeUrl, item.createTime]);
+            if (query.seen.has(key)) return;
+            query.seen.add(key);
 
+            const ext = bodyObj.ext || (isVideo ? 'mp4' : 'jpg');
+            const base = `【${memberName}】房间相册_${item.createTime || Date.now()}`;
+            let dlFilename = base + '.' + ext;
+            let suffix = 1;
+            while (query.filenames.has(dlFilename)) dlFilename = base + '_' + (++suffix) + '.' + ext;
+            query.filenames.add(dlFilename);
+            files.push({ url: safeUrl, filename: dlFilename, isVideo, senderName: item.starName || memberName, time: item.createTime });
+        });
+        return files;
+    }
+
+    function renderRoomAlbumItems(files, container, query) {
+        const { memberName } = query;
+        const fragment = document.createDocumentFragment();
+        for (const { url: safeUrl, filename: dlFilename, isVideo, senderName, time } of files) {
             const card = document.createElement('div');
             card.className = 'photo-nft-card';
-            const ext = bodyObj.ext || (isVideo ? 'mp4' : 'jpg');
-            const dlFilename = `【${memberName}】房间相册_${item.createTime || Date.now()}.${ext}`;
-            const dateStr = formatRoomAlbumTime(item.createTime);
+            const dateStr = formatRoomAlbumTime(time);
             const downloadIcon = `
         <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -415,31 +406,37 @@ export function createRoomAlbumFeature(deps) {
             mediaContainer.style.cssText = 'aspect-ratio: 1 / 1; width: 100%; display: flex; align-items: center; justify-content: center; background: var(--input-bg); border-bottom: 1px solid var(--border); overflow: hidden; position: relative;';
 
             if (isVideo) {
-                renderRoomAlbumVideo(mediaContainer, safeUrl);
+                renderRoomAlbumVideo(mediaContainer, safeUrl, query);
             } else {
                 renderRoomAlbumImage(mediaContainer, safeUrl);
             }
 
             const infoContainer = document.createElement('div');
             infoContainer.style.padding = '12px';
-            const senderName = item.starName || memberName;
             infoContainer.innerHTML = `
         <div style="font-size: 13px; font-weight: bold; color: var(--text); margin-bottom: 2px;">
-            ${senderName}
+            <span class="album-sender"></span>
         </div>
         <div style="font-size: 11px; color: var(--text-sub); margin-bottom: 10px;">${dateStr}</div>
 
         <div>
-            <button class="btn btn-secondary btn-full album-single-dl-btn" data-url="${safeUrl}" data-filename="${dlFilename}" style="height: 30px; font-size: 12px; border-radius: 6px;" onclick="downloadMediaFileIconMode('${safeUrl}', '${dlFilename}', this, this.innerHTML, 'media', '【${memberName}】房间相册')">
+            <button class="btn btn-secondary btn-full album-single-dl-btn" style="height: 30px; font-size: 12px; border-radius: 6px;">
                 ${downloadIcon}
             </button>
         </div>
     `;
 
+            infoContainer.querySelector('.album-sender').textContent = senderName;
+            const save = infoContainer.querySelector('.album-single-dl-btn');
+            save.dataset.url = safeUrl;
+            save.dataset.filename = dlFilename;
+            save.onclick = () => downloadMediaFileIconMode(safeUrl, dlFilename, save, save.innerHTML, 'media', '【' + memberName + '】房间相册');
             card.appendChild(mediaContainer);
             card.appendChild(infoContainer);
-            container.appendChild(card);
-        });
+            fragment.appendChild(card);
+        }
+        thumbnails.observe(fragment);
+        container.appendChild(fragment);
     }
 
     function formatRoomAlbumTime(timestamp) {
@@ -449,9 +446,39 @@ export function createRoomAlbumFeature(deps) {
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
     }
 
-    function renderRoomAlbumVideo(mediaContainer, safeUrl) {
+    function releaseVideo(video) {
+        if (!video.hasAttribute('src')) return;
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        if (getCurrentPlayingVideo?.() === video) setCurrentPlayingVideo(null);
+        video.controls = false;
+        video.style.objectFit = 'cover';
+        const overlay = video.nextElementSibling;
+        overlay.style.opacity = '1';
+        overlay.style.pointerEvents = '';
+    }
+
+    function createVideoObserver(query) {
+        return new IntersectionObserver(entries => {
+            if (query !== albumQuery) return;
+            for (const { target: video, isIntersecting } of entries) {
+                if (isIntersecting) {
+                    if (!video.hasAttribute('src')) {
+                        video.preload = 'metadata';
+                        video.src = video.dataset.src;
+                    }
+                } else if (video.paused) {
+                    releaseVideo(video);
+                }
+            }
+        }, { root: view, rootMargin: '400px 0px' });
+    }
+
+
+    function renderRoomAlbumVideo(mediaContainer, safeUrl, query) {
         mediaContainer.innerHTML = `
-            <video data-src="${safeUrl}#t=0.1" preload="none"
+            <video preload="none"
                    style="width: 100%; height: 100%; object-fit: cover; background: #000; transition: transform 0.4s cubic-bezier(0.25, 0.46, 0.45, 0.94);"></video>
 
             <div class="album-video-overlay" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.15); cursor: pointer; transition: opacity 0.3s;">
@@ -465,10 +492,17 @@ export function createRoomAlbumFeature(deps) {
         const overlay = mediaContainer.querySelector('.album-video-overlay');
         const playBtn = mediaContainer.querySelector('.album-play-btn');
         const videoEl = mediaContainer.querySelector('video');
-        const observer = getAlbumVideoObserver ? getAlbumVideoObserver() : null;
-        if (observer) {
-            observer.observe(videoEl);
+        videoEl.dataset.src = safeUrl.split('#')[0] + '#t=0.1';
+        videoEl.onpause = () => {
+            if (!videoEl.isConnected || !view || !videoEl.paused) return;
+            const bounds = view.getBoundingClientRect();
+            const rect = videoEl.getBoundingClientRect();
+            if (rect.bottom < bounds.top - 400 || rect.top > bounds.bottom + 400) releaseVideo(videoEl);
+        };
+        if (!query.videoObserver && typeof IntersectionObserver === 'function') {
+            query.videoObserver = createVideoObserver(query);
         }
+        query.videoObserver?.observe(videoEl);
 
         overlay.onmouseenter = () => {
             playBtn.style.transform = 'scale(1.15)';
@@ -497,14 +531,28 @@ export function createRoomAlbumFeature(deps) {
             if (currentVideo && currentVideo !== videoEl) currentVideo.pause();
             if (currentAudio) currentAudio.pause();
             setCurrentPlayingVideo(videoEl);
-            videoEl.play();
+            videoEl.play().catch(() => {
+                if (albumQuery === query && videoEl.hasAttribute('src')) {
+                    releaseVideo(videoEl);
+                    showToast('视频播放失败，请重试');
+                }
+            });
         };
     }
 
     function renderRoomAlbumImage(mediaContainer, safeUrl) {
-        const thumbUrl = typeof getOptimizedThumbUrl === 'function' ? getOptimizedThumbUrl(safeUrl) : safeUrl;
-        mediaContainer.innerHTML = `<img src="${thumbUrl}" loading="lazy" decoding="async" onclick="openImageModal('${safeUrl}')" style="width: 100%; height: 100%; object-fit: cover; object-position: center; cursor: zoom-in; transition: transform 0.3s;">`;
-        const imgEl = mediaContainer.querySelector('img');
+        const imgEl = document.createElement('img');
+        imgEl.src = EMPTY_IMAGE_SRC;
+        imgEl.decoding = 'async';
+        imgEl.dataset.fullUrl = safeUrl;
+        imgEl.dataset.width = '520';
+        imgEl.dataset.thumbUrl = getOptimizedThumbUrl?.(safeUrl, 520) || safeUrl;
+        imgEl.dataset.loading = '1';
+        imgEl.style.cssText = 'width: 100%; height: 100%; object-fit: cover; object-position: center; cursor: zoom-in; transition: transform 0.3s;';
+        imgEl.onclick = () => openImageModal(safeUrl);
+        imgEl.draggable = true;
+        imgEl.ondragstart = event => dragOriginalImage(event, safeUrl);
+        mediaContainer.appendChild(imgEl);
         imgEl.onmouseenter = () => { imgEl.style.transform = 'scale(1.05)'; };
         imgEl.onmouseleave = () => { imgEl.style.transform = 'scale(1)'; };
     }
@@ -512,7 +560,6 @@ export function createRoomAlbumFeature(deps) {
     window.openImageModal = window.openImageModal || openImageModal;
 
     return {
-        fetchAllRoomAlbum,
         downloadAllRoomAlbum,
         handleRoomAlbumSearch,
         selectRoomAlbumMember,

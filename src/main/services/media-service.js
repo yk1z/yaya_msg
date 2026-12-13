@@ -250,6 +250,7 @@ async function startMediaServer() {
             rtmp: { port: rtmpPort, chunk_size: 60000, gop_cache: true, ping: 30, ping_timeout: 60 },
             http: { port: httpPort, allow_origin: '*', mediaroot: './media' }
         });
+        nextServer.httpServer.wsServer.on('connection', attachProxySocket);
         const serverObjects = getServerObjects(nextServer);
 
         return await new Promise((resolve, reject) => {
@@ -1165,8 +1166,8 @@ async function finalizeLiveRecording(event, taskId, { interrupted = false, empty
         replyMediaEvent(event, 'download-status', {
             taskId,
             msg: task.stopReason === 'app-quit'
-                ? '软件正在退出，正在保存上麦录制...'
-                : (interrupted ? '上麦音频已断开，正在保存已录部分...' : '正在保存上麦录制...'),
+                ? '软件正在退出，正在保存上麦录制'
+                : (interrupted ? '上麦音频已断开，正在保存已录部分' : '正在保存上麦录制'),
             status: 'processing'
         });
         try {
@@ -1195,10 +1196,10 @@ async function finalizeLiveRecording(event, taskId, { interrupted = false, empty
         : path.join(task.downloadFolder, `${sanitizeFileName(task.fileName)}.mp4`);
     task.outputPath = finalOutputPath;
     const processingMessage = task.stopReason === 'low-disk'
-        ? '磁盘剩余空间不足，正在保存已录部分...'
+        ? '磁盘剩余空间不足，正在保存已录部分'
         : (task.stopReason === 'app-quit'
-            ? '软件正在退出，正在封装录制文件...'
-            : (interrupted ? '直播已断流，正在保存已录部分...' : '录制完成，正在封装...'));
+            ? '软件正在退出，正在封装录制文件'
+            : (interrupted ? '直播已断流，正在保存已录部分' : '录制完成，正在封装'));
     replyMediaEvent(event, 'download-status', {
         taskId,
         msg: processingMessage,
@@ -1427,7 +1428,7 @@ function startRecord(event, {
         task.mediaStarted = true;
         replyMediaEvent(event, 'record-status', {
             taskId: normalizedTaskId,
-            msg: isRoomRadioRecord ? '正在录制上麦音频...' : '正在录制直播...',
+            msg: isRoomRadioRecord ? '正在录制上麦音频' : '正在录制直播',
             status: 'recording'
         });
         let diskChecking = false;
@@ -1439,7 +1440,7 @@ function startRecord(event, {
                 if (task.stopRequested || task.finalizing || task.completed || freeBytes >= LIVE_RECORD_MIN_FREE_BYTES) return;
                 replyMediaEvent(event, 'download-status', {
                     taskId: normalizedTaskId,
-                    msg: '磁盘剩余空间不足，正在自动停止并保存...',
+                    msg: '磁盘剩余空间不足，正在自动停止并保存',
                     status: 'processing'
                 });
                 requestLiveRecordStop(event, task, 'low-disk');
@@ -1454,7 +1455,7 @@ function startRecord(event, {
         .on('start', () => {
             replyMediaEvent(event, 'record-status', {
                 taskId: normalizedTaskId,
-                msg: '正在连接直播流...',
+                msg: '正在连接直播流',
                 status: 'connecting'
             });
         })
@@ -1518,7 +1519,7 @@ function stopRecord(event, { taskId, fileName }) {
     if (fileName) task.fileName = String(fileName);
     replyMediaEvent(event, 'download-status', {
         taskId: task.taskId,
-        msg: '正在停止录制并等待文件写入完成...',
+        msg: '正在停止录制并等待文件写入完成',
         status: 'processing'
     });
     requestLiveRecordStop(event, task, 'manual');
@@ -1645,7 +1646,7 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
     if (remoteHls) {
         replyMediaEvent(event, 'download-status', {
             taskId,
-            msg: '正在解析 HLS 分片时间轴...',
+            msg: '正在解析 HLS 分片时间轴',
             status: 'processing'
         });
         try {
@@ -1687,7 +1688,7 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
 
     replyMediaEvent(event, 'download-status', {
         taskId,
-        msg: remoteHls ? '正在连接并定位 HLS 分片...' : '正在连接并定位视频...',
+        msg: remoteHls ? '正在连接并定位 HLS 分片' : '正在连接并定位视频',
         status: 'processing'
     });
 
@@ -1763,8 +1764,8 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
                 replyMediaEvent(event, 'download-status', {
                     taskId,
                     msg: remoteHls
-                        ? '正在读取目标分片并精确定位起点...'
-                        : '正在读取视频源并定位切片起点...',
+                        ? '正在读取目标分片并精确定位起点'
+                        : '正在读取视频源并定位切片起点',
                     status: 'processing'
                 });
             })
@@ -1782,7 +1783,7 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
                 replyMediaEvent(event, 'download-progress', {
                     taskId,
                     percent: Math.min(99, Number(percent.toFixed(1))),
-                    msg: '正在截取片段...'
+                    msg: '正在截取片段'
                 });
             })
             .on('end', finishClip)
@@ -1813,7 +1814,7 @@ async function startProxy(remotePayload, {
         return Promise.reject(new Error('缺少直播流地址'));
     }
     stopLiveProxy(ownerId, true);
-    const session = { command: null, cancel: null };
+    const session = { command: null, cancel: null, sockets: new Set(), streamPath: '' };
     proxySessions.set(ownerId, session);
     let ports;
     try { ports = await startMediaServer(); }
@@ -1828,7 +1829,9 @@ async function startProxy(remotePayload, {
     }
     const streamId = `${streamPrefix}_${crypto.randomBytes(12).toString('hex')}`;
     const localRtmp = `rtmp://${MEDIA_SERVER_HOST}:${rtmpPort}/live/${streamId}`;
-    const localHttpFlv = `http://${MEDIA_SERVER_HOST}:${httpPort}/live/${streamId}.flv`;
+    session.streamPath = `/live/${streamId}.flv`;
+    const protocol = streamPrefix === 'live' ? 'ws' : 'http';
+    const localFlv = `${protocol}://${MEDIA_SERVER_HOST}:${httpPort}${session.streamPath}`;
 
     return new Promise((resolve, reject) => {
         let settled = false;
@@ -1836,8 +1839,7 @@ async function startProxy(remotePayload, {
         let readinessFallbackTimer = null;
         const releaseSession = () => {
             if (proxySessions.get(ownerId) !== session) return;
-            proxySessions.delete(ownerId);
-            if (!proxySessions.size && !mediaServerStartPromise) stopMediaServer();
+            releaseProxySession(ownerId);
         };
         const timer = setTimeout(() => {
             if (settled) return;
@@ -1852,7 +1854,7 @@ async function startProxy(remotePayload, {
             settled = true;
             clearTimeout(timer);
             clearTimeout(readinessFallbackTimer);
-            resolve(localHttpFlv);
+            resolve(localFlv);
         };
 
         const settleFailure = (error) => {
@@ -1882,6 +1884,10 @@ async function startProxy(remotePayload, {
 
         session.command = command
             .on('start', () => {
+                if (proxySessions.get(ownerId) !== session) {
+                    stopCommand(command);
+                    return;
+                }
                 if (!waitForInputReady) {
                     settleSuccess();
                     return;
@@ -1934,12 +1940,31 @@ function startRadioProxy(remoteUrl, ownerId = 'legacy') {
     });
 }
 
+function attachProxySocket(socket, request) {
+    const streamPath = request.url.split('?', 1)[0];
+    for (const session of proxySessions.values()) {
+        if (session.streamPath !== streamPath) continue;
+        session.sockets.add(socket);
+        socket.once('close', () => session.sockets.delete(socket));
+        return;
+    }
+    socket.terminate();
+}
+
+function releaseProxySession(ownerId, keepServer = false) {
+    const session = proxySessions.get(ownerId);
+    if (!session) return;
+    proxySessions.delete(ownerId);
+    for (const socket of session.sockets) socket.terminate();
+    session.sockets.clear();
+    if (!keepServer && !proxySessions.size && !mediaServerStartPromise) stopMediaServer();
+}
+
 function stopLiveProxy(ownerId = 'legacy', keepServer = false) {
     const session = proxySessions.get(ownerId);
-    proxySessions.delete(ownerId);
+    releaseProxySession(ownerId, keepServer);
     session?.cancel?.();
     stopCommand(session?.command);
-    if (!keepServer && !proxySessions.size && !mediaServerStartPromise) stopMediaServer();
 }
 
 function remuxRecoveredLiveRecording(inputPath, outputPath) {
@@ -2067,7 +2092,7 @@ async function finalizeLiveRecordingsBeforeQuit(timeoutMs = LIVE_RECORD_SHUTDOWN
         task.stopReason = 'app-quit';
         replyMediaEvent(task.event, 'download-status', {
             taskId: task.taskId,
-            msg: '软件正在退出，正在保存录制文件...',
+            msg: '软件正在退出，正在保存录制文件',
             status: 'processing'
         });
         requestLiveRecordStop(task.event, task, 'app-quit');
@@ -2156,7 +2181,7 @@ function downloadVod(event, { url, fileName, taskId, savePath }) {
 
     command
         .on('start', () => {
-            event.reply('download-status', { taskId, msg: '正在解析...', status: 'start' });
+            event.reply('download-status', { taskId, msg: '正在解析', status: 'start' });
         })
         .on('progress', (progress) => {
             event.reply('download-progress', {

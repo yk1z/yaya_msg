@@ -1,4 +1,5 @@
 (function () {
+    const statusEllipsis = window.desktop?.platform === 'web' ? '…' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
     window.YayaRendererFeatures.createMemberRoomGiftFeature = function ({ ipcRenderer, getTarget, getSessionKey = () => '', onGiftSent }) {
         let panel, toggle, header, grid, status, quantity, send, balance, host;
@@ -60,7 +61,7 @@
                 ? count <= selected.stock : cost <= context.balance);
             send.disabled = sending || !enough;
             quantity.disabled = sending;
-            send.textContent = sending ? '赠送中…' : (selected ? `赠送 ${selected.giftName}` : '赠送');
+            send.textContent = sending ? `赠送中${statusEllipsis}` : (selected ? `赠送 ${selected.giftName}` : '赠送');
             send.title = selected ? `赠送 ${selected.giftName} × ${valid ? count : '—'}${selected.isPocketGift === 1 ? '（背包）' : `，消耗 ${valid ? cost : '—'} 🍗`}` : '请先选择礼物';
             for (const card of grid.children) {
                 card.disabled = sending;
@@ -125,7 +126,7 @@
             toggle.setAttribute('aria-expanded', 'true');
             header.textContent = '赠送礼物';
             balance.textContent = latestBalance != null ? String(latestBalance) : '—';
-            setStatus(successMessage || (cached ? (cached.gifts.length ? '' : '当前暂无可赠送礼物') : previewGifts ? '' : '正在加载…'));
+            setStatus(successMessage || (cached ? (cached.gifts.length ? '' : '当前暂无可赠送礼物') : previewGifts ? '' : `正在加载${statusEllipsis}`));
             renderGifts(previewGifts || []);
             quantity.value = '1';
             update();
@@ -228,7 +229,7 @@
                 <a class="member-room-gift-recharge recharge-link" href="https://live.48.cn/Recharge/" target="_blank" rel="noopener noreferrer">充值</a></div>
                 <div class="member-room-gift-status" role="status" aria-live="polite"></div>
                 <div class="member-room-gift-actions"><label>数量 <input class="member-room-gift-quantity" aria-label="礼物数量" type="number" min="1" max="999" step="1" value="1"></label>
-                <button type="button" class="btn btn-primary member-room-gift-send" disabled>赠送</button><button type="button" class="member-room-gift-close" aria-label="关闭礼物面板">×</button></div></div>
+                <button type="button" class="btn btn-primary member-room-gift-send" disabled>赠送</button><button type="button" class="member-room-gift-close" aria-label="关闭礼物面板"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button></div></div>
                 <div class="gift-grid-container member-room-gift-grid"></div>`;
             form.appendChild(panel);
             header = panel.querySelector('strong');

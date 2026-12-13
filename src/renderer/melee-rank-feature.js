@@ -265,7 +265,7 @@
             return;
         }
         const loadingTimer = setTimeout(() => {
-            if (current()) showStatus(`正在读取${labels[mode]}…`);
+            if (current()) showStatus(`正在读取${labels[mode]}`);
         }, 120);
         try {
             if (mode === 'week') await showWeekly(current);
@@ -379,7 +379,7 @@
                 <nav class="week-tabs" aria-label="选择榜单">
                     ${Object.entries(labels).map(([key, label]) => `<button type="button" data-mode="${key}" aria-pressed="false">${label}</button>`).join('')}
                 </nav>
-                <label class="week-picker">期数 <select disabled><option>正在读取期数…</option></select></label>
+                <label class="week-picker">期数 <select disabled><option>正在读取期数</option></select></label>
             </div>
             <div class="week-member-tools">
                 <form class="week-member-form" role="search">

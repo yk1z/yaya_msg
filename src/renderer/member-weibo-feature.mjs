@@ -1,4 +1,7 @@
+import { createGalleryThumbnails, dragOriginalImage, EMPTY_IMAGE_SRC } from './gallery-thumbnails.mjs';
+
 export function createMemberWeiboFeature(deps) {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     const { escapeHtml, escapeJsString, normalize48Url } = window.YayaRendererUtils;
     const {
         getAppToken,
@@ -15,17 +18,12 @@ export function createMemberWeiboFeature(deps) {
         openImageModal
     } = deps;
 
-    let currentWeiboNextTime = 0;
-    let isFetchingWeibo = false;
-    let isWeiboAutoLoading = false;
+    let weiboQuery = null;
+    let openRevision = 0;
+    let memberSearchValue = '';
     let weiboRenderToken = 0;
     let weiboAppendFrame = 0;
-    let weiboThumbObserver = null;
-    let activeWeiboThumbLoads = 0;
-    const weiboThumbQueue = [];
-    const weiboQueuedThumbs = new WeakSet();
-    const WEIBO_THUMB_CONCURRENCY = 3;
-    const EMPTY_IMAGE_SRC = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    const thumbnails = createGalleryThumbnails(ipcRenderer, getWeiboScrollRoot);
 
     function normalizeWeiboJumpUrl(ext) {
         const candidates = [
@@ -60,21 +58,6 @@ export function createMemberWeiboFeature(deps) {
 
     function getMemberName() {
         return String(document.getElementById('member-weibo-member-input')?.value || '').trim();
-    }
-
-    function getMemberOwnerIdFromInput() {
-        const selectedId = getMemberId();
-        if (selectedId) return selectedId;
-
-        const keyword = getMemberName();
-        if (!keyword) return '';
-
-        const memberList = Array.isArray(getMemberData()) ? getMemberData() : [];
-        const matchedMember = memberList.find(member => String(member.ownerName || member.name || '').trim() === keyword)
-            || memberList.find(member => String(member.ownerName || member.name || '').trim().includes(keyword));
-        return matchedMember
-            ? String(matchedMember.id || matchedMember.userId || matchedMember.ownerId || matchedMember.memberId || '').trim()
-            : '';
     }
 
     function bindMemberWeiboSearchDismiss() {
@@ -120,7 +103,7 @@ export function createMemberWeiboFeature(deps) {
         }
 
         weiboAppendFrame = 0;
-        resetWeiboThumbLoading();
+        thumbnails.reset();
 
         if (container) {
             container.style.height = '';
@@ -128,158 +111,8 @@ export function createMemberWeiboFeature(deps) {
         }
     }
 
-    function resetWeiboThumbLoading() {
-        if (weiboThumbObserver) {
-            weiboThumbObserver.disconnect();
-        }
-
-        weiboThumbQueue.length = 0;
-        activeWeiboThumbLoads = 0;
-    }
-
     function getWeiboScrollRoot() {
         return document.getElementById('view-member-weibo') || null;
-    }
-
-    function ensureWeiboThumbObserver() {
-        if (weiboThumbObserver) return weiboThumbObserver;
-        if (typeof IntersectionObserver !== 'function') {
-            return null;
-        }
-
-        weiboThumbObserver = new IntersectionObserver((entries) => {
-            entries.forEach((entry) => {
-                if (!entry.isIntersecting) return;
-                weiboThumbObserver.unobserve(entry.target);
-                enqueueWeiboThumb(entry.target);
-            });
-        }, {
-            root: getWeiboScrollRoot(),
-            rootMargin: '1800px 0px',
-            threshold: 0.01
-        });
-
-        return weiboThumbObserver;
-    }
-
-    function observeWeiboThumbs(root, renderToken) {
-        const observer = ensureWeiboThumbObserver();
-        root.querySelectorAll('img.member-weibo-thumb[data-full-url]').forEach((img) => {
-            img.dataset.renderToken = String(renderToken);
-            if (observer) {
-                observer.observe(img);
-            } else {
-                enqueueWeiboThumb(img);
-            }
-        });
-    }
-
-    function enqueueWeiboThumb(img) {
-        if (!img || weiboQueuedThumbs.has(img) || img.dataset.loaded === '1') return;
-        weiboQueuedThumbs.add(img);
-        weiboThumbQueue.push(img);
-        processWeiboThumbQueue();
-    }
-
-    function processWeiboThumbQueue() {
-        while (activeWeiboThumbLoads < WEIBO_THUMB_CONCURRENCY && weiboThumbQueue.length) {
-            const img = weiboThumbQueue.shift();
-            if (!img || !img.isConnected || img.dataset.loaded === '1') continue;
-
-            activeWeiboThumbLoads += 1;
-            loadWeiboThumb(img)
-                .catch(() => {})
-                .finally(() => {
-                    activeWeiboThumbLoads = Math.max(0, activeWeiboThumbLoads - 1);
-                    processWeiboThumbQueue();
-                });
-        }
-    }
-
-    function loadWeiboThumb(img) {
-        const fullUrl = String(img.dataset.fullUrl || '').trim();
-        const fallbackUrl = String(img.dataset.fallbackUrl || fullUrl).trim();
-        const renderToken = String(img.dataset.renderToken || '');
-        if (!fullUrl || !img.isConnected || renderToken !== String(weiboRenderToken)) return Promise.resolve();
-
-        function loadImageSource(src) {
-            if (!src || !img.isConnected || renderToken !== String(weiboRenderToken)) {
-                return Promise.resolve(false);
-            }
-
-            return new Promise((resolve) => {
-                let done = false;
-                const timer = setTimeout(() => finish(false), 25000);
-                function finish(success) {
-                    if (done) return;
-                    done = true;
-                    clearTimeout(timer);
-                    img.onload = null;
-                    img.onerror = null;
-                    resolve(success);
-                }
-
-                img.onload = () => finish(true);
-                img.onerror = () => finish(false);
-                img.src = src;
-            });
-        }
-
-        return (async () => {
-            const sources = [];
-            if (ipcRenderer?.invoke && window.desktop?.platform !== 'web') {
-                try {
-                    const cached = await ipcRenderer.invoke('cache-image-thumbnail', {
-                        url: fullUrl,
-                        width: 520
-                    });
-                    if (cached?.success && cached.url) {
-                        sources.push(cached.url);
-                    }
-                } catch (error) { window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/member-weibo-feature.js'); }
-            }
-
-            [fallbackUrl, fullUrl].forEach((source) => {
-                if (source && !sources.includes(source)) {
-                    sources.push(source);
-                }
-            });
-
-            for (const source of sources) {
-                const success = await loadImageSource(source);
-                if (success) {
-                    img.dataset.loaded = '1';
-                    img.removeAttribute('data-loading');
-                    return;
-                }
-            }
-
-            let settled = false;
-
-            function finish(success) {
-                if (settled) return;
-                settled = true;
-                img.dataset.loaded = '1';
-                if (!success) img.dataset.failed = '1';
-                img.removeAttribute('data-loading');
-            }
-
-            if (ipcRenderer?.invoke
-                && window.desktop?.platform !== 'web'
-                && img.isConnected
-                && renderToken === String(weiboRenderToken)) {
-                try {
-                    const result = await ipcRenderer.invoke('fetch-remote-image-data-url', { url: fullUrl });
-                    if (result?.success && result.dataUrl) {
-                        const success = await loadImageSource(result.dataUrl);
-                        finish(success);
-                        return;
-                    }
-                } catch (error) { window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/member-weibo-feature.js'); }
-            }
-
-            finish(false);
-        })();
     }
 
     function openWeiboUrl(url) {
@@ -333,6 +166,12 @@ export function createMemberWeiboFeature(deps) {
     }
 
     function handleMemberWeiboSearch(keyword) {
+        if (keyword !== memberSearchValue) {
+            memberSearchValue = String(keyword || '');
+            const idInput = document.getElementById('member-weibo-member-id');
+            if (idInput) idInput.value = '';
+            clearWeiboQuery();
+        }
         const resultBox = getResultBox();
         if (!resultBox) return;
         if (!keyword || !keyword.trim()) {
@@ -368,7 +207,7 @@ export function createMemberWeiboFeature(deps) {
             const colorStyle = typeof getTeamStyle === 'function'
                 ? (getTeamStyle(member.team, isInactive) || '')
                 : '';
-            const memberId = member.id || member.userId || member.ownerId || '';
+            const memberId = member.id || member.userId || member.ownerId || member.memberId || '';
             const displayName = member.ownerName || member.name || '';
 
             return `<div class="suggestion-item"
@@ -385,17 +224,19 @@ export function createMemberWeiboFeature(deps) {
         const input = document.getElementById('member-weibo-member-input');
         const idInput = document.getElementById('member-weibo-member-id');
         const resultBox = getResultBox();
-        if (input) input.value = name || '';
+        memberSearchValue = name || '';
+        if (input) input.value = memberSearchValue;
         if (idInput) idInput.value = memberId || '';
         if (resultBox) resultBox.style.display = 'none';
-        if (memberId && typeof window.syncWebMemberWeiboRoute === 'function') {
-            window.syncWebMemberWeiboRoute(memberId);
-        }
+        return fetchMemberWeibo();
     }
 
     async function openMemberWeiboById(memberId) {
         const normalizedMemberId = String(memberId || '').trim();
         if (!/^\d{1,32}$/.test(normalizedMemberId)) return false;
+        const revision = ++openRevision;
+        const token = getAppToken?.();
+        const generation = window.getPocketAccountSessionGeneration?.();
 
         if (!getMemberDataLoaded() && typeof loadMemberData === 'function') {
             try {
@@ -406,6 +247,8 @@ export function createMemberWeiboFeature(deps) {
         }
 
         const memberList = Array.isArray(getMemberData()) ? getMemberData() : [];
+        if (revision !== openRevision || token !== getAppToken?.()
+            || generation !== window.getPocketAccountSessionGeneration?.()) return false;
         const member = memberList.find(item => [
             item?.id,
             item?.userId,
@@ -414,125 +257,118 @@ export function createMemberWeiboFeature(deps) {
         ].some(value => String(value || '') === normalizedMemberId));
         const displayName = String(member?.ownerName || member?.name || '').trim();
         selectMemberWeiboMember(displayName, normalizedMemberId);
-        setTimeout(() => fetchMemberWeibo(false), 0);
         return true;
     }
 
-    async function fetchAllMemberWeibo() {
-        const button = document.getElementById('btn-member-weibo-all');
-        if (isWeiboAutoLoading) {
-            isWeiboAutoLoading = false;
-            if (button) {
-                button.innerText = window.YayaRendererUtils.t('加载全部');
-                button.style.background = '';
-                button.style.color = '';
-            }
-            return;
-        }
-
-        isWeiboAutoLoading = true;
-        if (button) {
-            button.innerText = window.YayaRendererUtils.t('停止加载');
-            button.style.background = '#ff4d4f';
-            button.style.color = 'white';
-        }
-
-        if (!currentWeiboNextTime) {
-            await fetchMemberWeibo(false);
-        }
-
-        while (isWeiboAutoLoading && currentWeiboNextTime) {
-            const previousCursor = currentWeiboNextTime;
-            await fetchMemberWeibo(true);
-            await new Promise(resolve => setTimeout(resolve, 180));
-            if (String(previousCursor) === String(currentWeiboNextTime)) break;
-        }
-
-        isWeiboAutoLoading = false;
-        if (button) {
-            button.innerText = window.YayaRendererUtils.t('加载全部');
-            button.style.background = '';
-            button.style.color = '';
-        }
+    function clearWeiboQuery() {
+        openRevision += 1;
+        weiboRenderToken += 1;
+        const state = weiboQuery;
+        weiboQuery = null;
+        if (!state) return;
+        state.observer?.disconnect();
+        resetWeiboRenderState(state.container);
+        state.container.replaceChildren();
+        state.container.className = '';
     }
 
-    async function fetchMemberWeibo(isLoadMore) {
+    function currentWeiboQuery(state) {
+        return state === weiboQuery && state.token === getAppToken?.()
+            && state.generation === window.getPocketAccountSessionGeneration?.();
+    }
+
+    function observeWeiboPage(state) {
+        if (!currentWeiboQuery(state) || !state.nextTime) return;
+        const marker = document.createElement('div');
+        marker.className = 'page-status';
+        marker.style.minHeight = '1px';
+        marker.setAttribute('role', 'status');
+        state.container.appendChild(marker);
+        state.observer = new IntersectionObserver(entries => {
+            if (!entries.at(-1)?.isIntersecting || !currentWeiboQuery(state) || !marker.isConnected) return;
+            state.observer.disconnect();
+            marker.remove();
+            void loadWeiboPage(state);
+        }, { root: getWeiboScrollRoot(), rootMargin: '0px 0px 240px 0px' });
+        state.observer.observe(marker);
+    }
+
+    function fetchMemberWeibo() {
         const container = document.getElementById('member-weibo-result-container');
-        const ownerId = getMemberOwnerIdFromInput();
-        const token = getAppToken ? getAppToken() : '';
-        if (!token) {
-            showToast('请先在“账号设置”中登录');
-            return;
-        }
-        if (!ownerId) {
-            showToast('请先搜索并选择成员');
-            return;
-        }
-        if (typeof window.syncWebMemberWeiboRoute === 'function') {
-            window.syncWebMemberWeiboRoute(ownerId);
-        }
-        if (!container || isFetchingWeibo) return;
+        const ownerId = getMemberId();
+        const token = getAppToken?.();
+        if (!token) return showToast('请先在“账号设置”中登录');
+        if (!ownerId) return showToast('请先搜索并选择成员');
+        if (!container || (weiboQuery?.loading && weiboQuery.ownerId === ownerId && currentWeiboQuery(weiboQuery))) return;
+        clearWeiboQuery();
+        window.syncWebMemberWeiboRoute?.(ownerId);
+        const state = {
+            container, token, ownerId, generation: window.getPocketAccountSessionGeneration?.(),
+            nextTime: 0, cursors: new Set(), ids: new Set(), loading: false, observer: null
+        };
+        weiboQuery = state;
+        const root = getWeiboScrollRoot();
+        if (root) root.scrollTop = 0;
+        return loadWeiboPage(state);
+    }
 
-        isFetchingWeibo = true;
-        if (!isLoadMore) {
-            currentWeiboNextTime = 0;
-            weiboRenderToken += 1;
-            resetWeiboRenderState(container);
-            container.className = '';
-            container.innerHTML = '<div class="empty-state">正在读取成员微博...</div>';
-        }
-
+    async function loadWeiboPage(state) {
+        if (!currentWeiboQuery(state) || state.loading) return;
+        const { container, token, ownerId, nextTime } = state;
+        state.loading = true;
+        const status = document.createElement('div');
+        status.className = nextTime ? 'page-status' : 'empty-state';
+        status.textContent = nextTime ? `加载中${statusDots}` : `正在读取成员微博${statusDots}`;
+        container.appendChild(status);
         try {
             const pa = await waitForPaReady();
-            if (!pa) {
-                if (!isLoadMore) {
-                    container.innerHTML = '<div class="placeholder-tip"><h3>加载失败</h3><p>SDK 还没加载完成，请稍后再试</p></div>';
-                }
-                return;
-            }
-
-            const result = await ipcRenderer.invoke('fetch-member-weibo', {
-                token,
-                pa,
-                ownerId,
-                nextTime: currentWeiboNextTime || 0
-            });
-
-            if (!result?.success || !result.content) {
-                if (!isLoadMore) {
-                    container.innerHTML = `<div class="placeholder-tip"><h3>加载失败</h3><p>${escapeHtml(getResultMessage(result))}</p></div>`;
-                }
-                return;
-            }
-
+            if (!currentWeiboQuery(state)) return;
+            if (!pa) throw new Error('SDK 还没加载完成，请稍后再试');
+            const result = await ipcRenderer.invoke('fetch-member-weibo', { token, pa, ownerId, nextTime });
+            if (!currentWeiboQuery(state)) return;
+            if (!result?.success || !result.content) throw new Error(getResultMessage(result));
             const list = normalizeWeiboList(result.content);
-            currentWeiboNextTime = result.content.nextTime || 0;
-
-            if (!isLoadMore) {
-                container.replaceChildren();
-                container.className = 'member-weibo-list';
-            }
-
-            if (!list.length) {
-                if (!isLoadMore) {
-                    container.innerHTML = '<div class="empty-state">该成员暂无微博动态</div>';
-                }
+            if (!Array.isArray(list)) throw new Error('微博数据格式无效');
+            const items = list.filter(item => {
+                const id = String(item.msgIdClient || item.msgidClient || item.msgIdServer || item.msgId || parseExtInfo(item).id || '');
+                if (!id) return true;
+                if (state.ids.has(id)) return false;
+                state.ids.add(id);
+                return true;
+            });
+            state.cursors.add(nextTime);
+            const next = Number(result.content.nextTime);
+            state.nextTime = Number.isFinite(next) && next > 0 && !state.cursors.has(next) ? next : 0;
+            if (!items.length) {
+                if (!nextTime) container.innerHTML = '<div class="empty-state">该成员暂无微博动态</div>';
                 return;
             }
-
-            renderWeiboItems(list, container, weiboRenderToken);
+            renderWeiboItems(items, container, weiboRenderToken, () => observeWeiboPage(state));
         } catch (error) {
-            if (!isLoadMore) {
-                container.innerHTML = `<div class="placeholder-tip"><h3>发生错误</h3><p>${escapeHtml(error.message || error)}</p></div>`;
-            }
+            if (!currentWeiboQuery(state)) return;
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'btn btn-secondary';
+            retry.textContent = '加载失败，点击重试';
+            retry.title = error.message || '加载失败';
+            retry.onclick = () => {
+                retry.remove();
+                void loadWeiboPage(state);
+            };
+            container.appendChild(retry);
         } finally {
-            isFetchingWeibo = false;
+            status.remove();
+            state.loading = false;
         }
     }
 
     function setupWeiboEventDelegation(container) {
         if (container.dataset.weiboDelegationReady) return;
         container.dataset.weiboDelegationReady = '1';
+
+        container.addEventListener('dragstart', event => {
+            dragOriginalImage(event, event.target.closest('.member-weibo-image-btn')?.dataset.url);
+        });
 
         container.addEventListener('click', function (event) {
             const imageBtn = event.target.closest('.member-weibo-image-btn');
@@ -552,15 +388,15 @@ export function createMemberWeiboFeature(deps) {
         });
     }
 
-    function renderWeiboItems(list, container, renderToken) {
+    function renderWeiboItems(list, container, renderToken, onComplete) {
         if (renderToken !== weiboRenderToken) return;
         setupWeiboEventDelegation(container);
         container.className = 'member-weibo-list';
 
-        appendWeiboItemsBatched(list, container, renderToken);
+        appendWeiboItemsBatched(list, container, renderToken, onComplete);
     }
 
-    function appendWeiboItemsBatched(list, container, renderToken) {
+    function appendWeiboItemsBatched(list, container, renderToken, onComplete) {
         const BATCH_SIZE = 3;
         let index = 0;
 
@@ -577,11 +413,11 @@ export function createMemberWeiboFeature(deps) {
                 fragment.appendChild(card);
             }
             container.appendChild(fragment);
-            cards.forEach(card => observeWeiboThumbs(card, renderToken));
+            cards.forEach(card => thumbnails.observe(card));
 
             if (index < list.length) {
                 weiboAppendFrame = requestAnimationFrame(appendNextBatch);
-            }
+            } else onComplete();
         }
 
         weiboAppendFrame = requestAnimationFrame(appendNextBatch);
@@ -614,9 +450,10 @@ export function createMemberWeiboFeature(deps) {
                 <div class="member-weibo-images member-weibo-images-${Math.min(images.length, 4)}">
                     ${images.slice(0, 9).map((url, index) => {
                         const fullUrl = normalize48Url(url);
-                        const thumbUrl = typeof getOptimizedThumbUrl === 'function' ? getOptimizedThumbUrl(fullUrl) : fullUrl;
-                        return `<button class="member-weibo-image-btn" data-url="${escapeHtml(fullUrl)}" aria-label="查看微博图片 ${index + 1}">
-                            <img class="member-weibo-thumb" src="${EMPTY_IMAGE_SRC}" data-full-url="${escapeHtml(fullUrl)}" data-fallback-url="${escapeHtml(thumbUrl)}" data-loading="1" loading="lazy" decoding="async" alt="">
+                        const width = images.length === 1 ? 520 : 360;
+                        const thumbUrl = typeof getOptimizedThumbUrl === 'function' ? getOptimizedThumbUrl(fullUrl, width) : fullUrl;
+                        return `<button class="member-weibo-image-btn" draggable="true" data-url="${escapeHtml(fullUrl)}" aria-label="查看微博图片 ${index + 1}">
+                            <img class="member-weibo-thumb" src="${EMPTY_IMAGE_SRC}" data-full-url="${escapeHtml(fullUrl)}" draggable="false" data-width="${width}" data-thumb-url="${escapeHtml(thumbUrl)}" data-loading="1" decoding="async" alt="">
                         </button>`;
                     }).join('')}
                 </div>
@@ -626,12 +463,14 @@ export function createMemberWeiboFeature(deps) {
     }
 
     bindMemberWeiboSearchDismiss();
+    window.addEventListener?.('yaya:account-state-changed', () => {
+        if (weiboQuery && !currentWeiboQuery(weiboQuery)) clearWeiboQuery();
+    });
 
     return {
         handleMemberWeiboSearch,
         selectMemberWeiboMember,
         openMemberWeiboById,
-        fetchAllMemberWeibo,
         fetchMemberWeibo
     };
 }

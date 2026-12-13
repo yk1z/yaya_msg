@@ -136,7 +136,7 @@
             clearTimeout(loadingTimeout);
             if (disposed || currentFrame) return;
             status.hidden = !failed;
-            statusText.textContent = failed ? '主页暂时无法加载' : '正在加载主页…';
+            statusText.textContent = failed ? '主页暂时无法加载' : '正在加载主页';
             retry.hidden = !failed;
             host.setAttribute('aria-busy', String(!failed));
             if (!failed && !restoringCache) {

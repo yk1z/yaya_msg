@@ -171,7 +171,6 @@
         } = roomSelection;
 
         let currentPlayingItem = null;
-        let liveAnnouncementDismissed = false;
         const currentRoute = { view: 'home', mode: null, mediaMode: 'live' };
         let pendingMediaReturnView = null;
         let activeMediaReturnView = null;
@@ -731,8 +730,6 @@
             getCurrentPlayingItem: () => currentPlayingItem,
             setCurrentPlayingItem: value => { currentPlayingItem = value; },
             getPlaybackViewToken: () => mediaPlaybackViewToken,
-            getLiveAnnouncementDismissed: () => liveAnnouncementDismissed,
-            setLiveAnnouncementDismissed: value => { liveAnnouncementDismissed = Boolean(value); },
             getArt: () => art,
             setArt: value => { art = value; },
             getNimInstance: () => nimInstance,
@@ -1385,11 +1382,11 @@
         window.getPocketAccountScopeKey = getPocketAccountScopeKey;
         window.getPocketAccountSessionGeneration = () => pocketAccountSessionGeneration;
 
-        function getOptimizedThumbUrl(url) {
+        function getOptimizedThumbUrl(url, width = 500) {
             if (!url) return '';
             if (url.includes('.mp4') || url.includes('.MOV') || url.includes('.aac') || url.includes('.mp3')) return url;
             const sep = url.includes('?') ? '&' : '?';
-            return url + sep + 'imageView&thumbnail=500x0';
+            return url + sep + 'imageView&thumbnail=' + width + 'x0';
         }
 
         function getCompactDate(timestamp) {

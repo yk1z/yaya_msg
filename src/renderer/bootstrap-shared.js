@@ -177,7 +177,7 @@
             if (memberDataLoadPromise) return memberDataLoadPromise;
 
             const statusSpan = document.getElementById('sdk-status');
-            if (statusSpan) statusSpan.innerText = window.YayaRendererUtils.t('正在更新成员列表...');
+            if (statusSpan) statusSpan.innerText = window.YayaRendererUtils.t(`正在更新成员列表${window.desktop?.platform === 'web' ? '...' : ''}`);
 
             const loadTask = (async () => {
                 const cachedMembers = readCachedMemberDataList();

@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createReplayDownloadFeature = function createReplayDownloadFeature(deps) {
@@ -81,7 +82,7 @@
             const isWeb = window.desktop && window.desktop.platform === 'web';
             let pendingWebWindow = null;
 
-            if (titleEl) titleEl.textContent = window.YayaRendererUtils.t('⌛ 正在解析外部播放器地址...');
+            if (titleEl) titleEl.textContent = window.YayaRendererUtils.t(`⌛ 正在解析外部播放器地址${statusDots}`);
             if (isWeb) {
                 pendingWebWindow = window.open('', '_blank');
                 if (pendingWebWindow) {
@@ -96,7 +97,7 @@
                     : await fetchPocketAPI('/live/api/v1/live/getLiveOne', JSON.stringify({ liveId }));
                 const streamUrl = getStreamUrlFromLiveResponse(res?.content, normalizedSource);
                 if (res && (res.status === 200 || res.success) && streamUrl) {
-                    if (titleEl) titleEl.textContent = window.YayaRendererUtils.t(`正在唤起 ${getPreferredExternalPlayerName()}...`);
+                    if (titleEl) titleEl.textContent = window.YayaRendererUtils.t(`正在唤起 ${getPreferredExternalPlayerName()}${statusDots}`);
                     let opened = false;
                     if (pendingWebWindow) {
                         pendingWebWindow.location.href = streamUrl;
@@ -254,7 +255,7 @@
 
             if (btn.disabled) return;
 
-            btn.textContent = window.YayaRendererUtils.t('获取中...');
+            btn.textContent = window.YayaRendererUtils.t(`获取中${statusDots}`);
             btn.disabled = true;
 
             const nickname = item.userInfo ? item.userInfo.nickname : (item.nickname || '未知成员');
@@ -284,7 +285,7 @@
                         danmuUrl = danmuUrl.replace('http://', 'https://');
                     }
 
-                    btn.textContent = window.YayaRendererUtils.t('下载中...');
+                    btn.textContent = window.YayaRendererUtils.t(`下载中${statusDots}`);
                     pendingDanmuDownloads.set(requestId, { btn, originalText });
                     ipcRenderer.send('download-danmu', {
                         requestId,
@@ -360,7 +361,7 @@
                 for (const row of Array.from(downloadList.children)) {
                     if (row.dataset.downloadFailed === 'true' && row.dataset.liveid === String(liveId)) row.remove();
                 }
-                downloadList.insertAdjacentHTML('afterbegin', `<div class="download-item" id="${taskId}" data-liveid="${liveId}"><div class="download-title-row"><div class="download-title-line" title="${title}" style="flex:1;">${title}</div><button class="btn-cancel" onclick="cancelDownloadTask('${taskId}')">取消</button></div><div class="download-detail-row"><span>${nickname}</span><b class="download-percent">0%</b></div><div class="download-detail-row"><span>${timeLabel}</span></div><div class="progress-container" style="margin: 5px 0;"><div class="progress-fill"></div></div><span class="download-status-text">正在请求下载地址...</span></div>`);
+                downloadList.insertAdjacentHTML('afterbegin', `<div class="download-item" id="${taskId}" data-liveid="${liveId}"><div class="download-title-row"><div class="download-title-line" title="${title}" style="flex:1;">${title}</div><button class="btn-cancel" onclick="cancelDownloadTask('${taskId}')">取消</button></div><div class="download-detail-row"><span>${nickname}</span><b class="download-percent">0%</b></div><div class="download-detail-row"><span>${timeLabel}</span></div><div class="progress-container" style="margin: 5px 0;"><div class="progress-fill"></div></div><span class="download-status-text">正在请求下载地址${statusDots}</span></div>`);
             }
 
             pendingVodDownloads.add(taskId);
@@ -445,7 +446,7 @@
                     if (statusTextEl && data.msg) {
                         statusTextEl.textContent = data.msg;
                     } else if (statusTextEl && statusTextEl.textContent.includes('已下载时长')) {
-                        statusTextEl.textContent = window.YayaRendererUtils.t('正在下载...');
+                        statusTextEl.textContent = window.YayaRendererUtils.t(`正在下载${statusDots}`);
                     }
                 } else if (data.timemark) {
                     if (fillEl) {

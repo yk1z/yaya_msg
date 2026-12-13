@@ -40,47 +40,106 @@
         function createCustomAudioPlayer(url, knownDuration = 0) {
             const wrapper = document.createElement('div');
             wrapper.className = 'audio-wrapper';
-            wrapper.innerHTML = '<div class="audio-control-icon is-play"><span class="audio-icon-play"></span><span class="audio-icon-pause"><span></span><span></span></span></div><div class="audio-wave-box"><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div></div><span class="audio-duration">语音</span><audio style="display:none" preload="metadata"></audio>';
+            wrapper.innerHTML = `
+                <button type="button" class="audio-control-icon is-play" aria-label="播放语音">
+                    <span class="audio-icon-play" aria-hidden="true"></span>
+                    <span class="audio-icon-pause" aria-hidden="true"></span>
+                </button>
+                <div class="audio-wave-box">
+                    <input type="range" min="0" step="any" value="0" aria-label="语音播放进度" disabled>
+                </div>
+                <span class="audio-duration">语音</span>
+                <audio hidden preload="auto"></audio>`;
 
             const audio = wrapper.querySelector('audio');
-            audio.src = url;
             const icon = wrapper.querySelector('.audio-control-icon');
+            const wave = wrapper.querySelector('.audio-wave-box');
+            const seek = wave.querySelector('input');
             const timeDisplay = wrapper.querySelector('.audio-duration');
+            let scrubbing = false;
+            let startClickX = null;
 
-            if (knownDuration > 0) {
-                timeDisplay.innerText = `${Math.floor(knownDuration / 60)}:${Math.floor(knownDuration % 60).toString().padStart(2, '0')}`;
+            const formatTime = seconds => `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`;
+            function paintProgress(seconds) {
+                const total = seek.disabled ? knownDuration : audio.duration;
+                const progress = total > 0 ? seconds / total : 0;
+                wave.style.setProperty('--progress', (progress * 100) + '%');
+                if (total > 0) {
+                    timeDisplay.textContent = formatTime(seconds || total);
+                    seek.setAttribute('aria-valuetext', formatTime(seconds) + ' / ' + formatTime(total));
+                } else {
+                    timeDisplay.textContent = window.YayaRendererUtils.t('语音');
+                }
             }
 
-            audio.preload = 'auto';
+            function syncProgress() {
+                if (scrubbing) return;
+                const seconds = seek.disabled || audio.ended ? 0 : audio.currentTime;
+                seek.value = seconds;
+                paintProgress(seconds);
+            }
 
-            audio.onloadedmetadata = () => {
-                if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
-                timeDisplay.innerText = `${Math.floor(audio.duration / 60)}:${Math.floor(audio.duration % 60).toString().padStart(2, '0')}`;
+            function syncDuration() {
+                seek.disabled = !!audio.error || !Number.isFinite(audio.duration) || audio.duration <= 0;
+                if (seek.disabled) scrubbing = false;
+                else seek.max = audio.duration;
+                syncProgress();
+            }
+
+            seek.onpointerdown = (event) => {
+                if (event.button !== 0 || !event.isPrimary) return;
+                startClickX = audio.paused && (audio.currentTime === 0 || audio.ended) ? event.clientX : null;
+            };
+            seek.onpointermove = (event) => {
+                if (startClickX !== null && Math.abs(event.clientX - startClickX) >= 4) startClickX = null;
+            };
+            seek.oninput = () => {
+                scrubbing = true;
+                if (startClickX === null) paintProgress(seek.valueAsNumber);
+            };
+            seek.onchange = seek.onpointerup = () => {
+                if (startClickX !== null) {
+                    startClickX = null;
+                    scrubbing = false;
+                    syncProgress();
+                    icon.click();
+                    return;
+                }
+                if (!scrubbing) return;
+                scrubbing = false;
+                audio.currentTime = seek.valueAsNumber;
+                syncProgress();
+            };
+            seek.onpointercancel = seek.onblur = () => {
+                startClickX = null;
+                scrubbing = false;
+                syncProgress();
             };
 
-            audio.onerror = () => {
-                wrapper.classList.remove('playing');
-                icon.classList.remove('is-pause');
-                icon.classList.add('is-play');
-                if (!knownDuration) timeDisplay.innerText = window.YayaRendererUtils.t('语音');
+            function syncPlayState() {
+                const playing = !audio.paused && !audio.ended && !audio.error;
+                wrapper.classList.toggle('playing', playing);
+                icon.classList.toggle('is-pause', playing);
+                icon.classList.toggle('is-play', !playing);
+                icon.setAttribute('aria-label', playing ? '暂停语音' : '播放语音');
+                syncProgress();
+            }
+
+            audio.onloadedmetadata = audio.ondurationchange = syncDuration;
+            audio.ontimeupdate = audio.onseeked = syncProgress;
+            audio.onplay = audio.onpause = syncPlayState;
+            audio.onerror = audio.onended = () => {
+                if (audio.error) syncDuration();
+                syncPlayState();
                 if (getCurrentPlayingAudio() === audio) setCurrentPlayingAudio(null);
             };
-
-            audio.onpause = () => {
-                wrapper.classList.remove('playing');
-                icon.classList.remove('is-pause');
-                icon.classList.add('is-play');
-            };
-
-            audio.onplay = () => {
-                wrapper.classList.add('playing');
-                icon.classList.remove('is-play');
-                icon.classList.add('is-pause');
-            };
+            audio.src = url;
+            syncDuration();
 
             wrapper.onclick = async (e) => {
-                e.preventDefault();
                 e.stopPropagation();
+                if (wave.contains(e.target) && !seek.disabled) return;
+                e.preventDefault();
                 const playContext = capturePlaybackViewContext();
 
                 if (audio.paused) {
@@ -90,7 +149,7 @@
                         currentPlayingAudio.currentTime = 0;
                     }
 
-                    audio.currentTime = 0;
+                    if (audio.ended) audio.currentTime = 0;
                     try {
                         if (audio.readyState === 0) audio.load();
                         await audio.play();
@@ -106,15 +165,7 @@
                     }
                 } else {
                     audio.pause();
-                    audio.currentTime = 0;
                 }
-            };
-
-            audio.onended = () => {
-                wrapper.classList.remove('playing');
-                icon.classList.remove('is-pause');
-                icon.classList.add('is-play');
-                if (getCurrentPlayingAudio() === audio) setCurrentPlayingAudio(null);
             };
 
             return wrapper;

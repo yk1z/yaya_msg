@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createBilibiliLiveFeature = function createBilibiliLiveFeature(deps) {
@@ -236,7 +237,7 @@
         }
 
         function setBilibiliLiveConnectingPlaceholder() {
-            setBilibiliLivePlaceholder('正在连接直播', '正在切换直播流，请稍等...');
+            setBilibiliLivePlaceholder('正在连接直播', `正在切换直播流，请稍等${statusDots}`);
         }
 
         function syncBilibiliLivePlaceholderForSelection() {

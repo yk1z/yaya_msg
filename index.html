@@ -233,7 +233,7 @@
 
                     <div
                         style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                        ▼
+                        <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>
                     </div>
 
                     <div id="memberDropdownList" class="suggestion-box" style="max-height: 300px;"></div>
@@ -242,7 +242,7 @@
                     <input type="hidden" id="message-room-type" value="all">
                     <button type="button" id="message-room-trigger" class="input-control" onclick="toggleMessageRoomDropdown()"
                         aria-expanded="false" style="width: 100%; display: flex; justify-content: space-between; align-items: center; text-align: left;">
-                        <span id="message-room-label">全部房间</span><span style="color: var(--text-sub); font-size: 12px;">▼</span>
+                        <span id="message-room-label">全部房间</span><span style="color: var(--text-sub); font-size: 12px;"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                     </button>
                     <div id="message-room-dropdown" class="suggestion-box">
                         <button type="button" class="suggestion-item message-room-option" onclick="selectMessageRoom('all')">全部房间</button>
@@ -286,16 +286,16 @@
                                 <div class="flip-calendar-header">
                                     <div class="flip-calendar-nav-group">
                                         <button type="button" class="flip-calendar-nav flip-calendar-nav-year"
-                                            onclick="shiftMessageDateCalendarYear(-1)" aria-label="上一年">«</button>
+                                            onclick="shiftMessageDateCalendarYear(-1)" aria-label="上一年"><span class="ui-glyph ui-glyph-first" aria-hidden="true"></span></button>
                                         <button type="button" class="flip-calendar-nav"
-                                            onclick="shiftMessageDateCalendarMonth(-1)" aria-label="上个月">‹</button>
+                                            onclick="shiftMessageDateCalendarMonth(-1)" aria-label="上个月"><span class="ui-glyph ui-glyph-prev" aria-hidden="true"></span></button>
                                     </div>
                                     <div id="message-date-calendar-label" class="flip-calendar-title"></div>
                                     <div class="flip-calendar-nav-group">
                                         <button type="button" class="flip-calendar-nav"
-                                            onclick="shiftMessageDateCalendarMonth(1)" aria-label="下个月">›</button>
+                                            onclick="shiftMessageDateCalendarMonth(1)" aria-label="下个月"><span class="ui-glyph ui-glyph-next" aria-hidden="true"></span></button>
                                         <button type="button" class="flip-calendar-nav flip-calendar-nav-year"
-                                            onclick="shiftMessageDateCalendarYear(1)" aria-label="下一年">»</button>
+                                            onclick="shiftMessageDateCalendarYear(1)" aria-label="下一年"><span class="ui-glyph ui-glyph-last" aria-hidden="true"></span></button>
                                     </div>
                                 </div>
                                 <div class="flip-calendar-weekdays">
@@ -408,7 +408,7 @@
                                     </button>
                                     <div
                                         style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-sub); font-size: 10px;">
-                                        ▼
+                                        <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>
                                     </div>
                                     <div id="followed-sort-dropdown" class="suggestion-box"
                                         style="display: none; top: 30px;">
@@ -538,9 +538,9 @@
                             <span id="followed-room-essence-count" class="followed-room-essence-count"></span>
                             <div class="followed-room-essence-actions">
                                 <button id="followed-room-essence-prev" type="button" aria-label="上一条精华消息"
-                                    title="上一条精华消息">‹</button>
+                                    title="上一条精华消息"><span class="ui-glyph ui-glyph-prev" aria-hidden="true"></span></button>
                                 <button id="followed-room-essence-next" type="button" aria-label="下一条精华消息"
-                                    title="下一条精华消息">›</button>
+                                    title="下一条精华消息"><span class="ui-glyph ui-glyph-next" aria-hidden="true"></span></button>
                             </div>
                         </div>
 
@@ -611,7 +611,7 @@
                             <input type="text" id="live-group-display" class="input-control" value="全部团体" readonly style="cursor: pointer; padding-right: 20px;">
                             <div
                                 style="position: absolute; right: 10px; top: 10px; pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                ▼</div>
+                                <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                             <div id="live-group-dropdown" class="suggestion-box">
                                 <div class="suggestion-item" data-media-value="all" data-media-label="全部">全部团体</div>
                                 <div class="suggestion-item" data-media-value="snh" data-media-label="SNH48">SNH48</div>
@@ -631,7 +631,7 @@
                             <input type="text" id="live-type-display" class="input-control" value="全部" readonly style="cursor: pointer; padding-right: 20px;">
                             <div
                                 style="position: absolute; right: 10px; top: 10px; pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                ▼</div>
+                                <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                             <div id="live-type-dropdown" class="suggestion-box">
                                 <div class="suggestion-item" data-media-value="all" data-media-label="全部">全部</div>
                                 <div class="suggestion-item" data-media-value="video" data-media-label="视频">视频</div>
@@ -667,7 +667,7 @@
                                 <input type="text" id="vod-group-display" class="input-control" value="全部团体" readonly style="cursor: pointer;">
                                 <div
                                     style="position: absolute; right: 10px; top: 10px; pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                    ▼</div>
+                                    <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                                 <div id="vod-group-dropdown" class="suggestion-box"></div>
                             </div>
                         </div>
@@ -679,7 +679,7 @@
                                 <input type="text" id="vod-type-display" class="input-control" value="全部" readonly style="cursor: pointer;">
                                 <div
                                     style="position: absolute; right: 10px; top: 10px; pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                    ▼</div>
+                                    <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                                 <div id="vod-type-dropdown" class="suggestion-box">
                                     <div class="suggestion-item" data-media-value="0" data-media-label="全部">全部</div>
                                     <div class="suggestion-item" data-media-value="1" data-media-label="视频">视频</div>
@@ -689,7 +689,7 @@
                             </div>
                         </div>
 
-                        <div style="position: relative; flex: 1; min-width: 240px;">
+                        <div style="position: relative; flex: 1; min-width: 200px;">
                             <input type="text" id="vod-member-filter" class="input-control" style="width: 100%;"
                                 placeholder="成员名 / 日期" autocomplete="off">
                             <div id="member-suggestions" class="suggestion-box"></div>
@@ -806,7 +806,7 @@
 
                                 <div id="live-announcement-bar"
                                     style="display: none; background: rgba(250, 140, 22, 0.1); color: #fa8c16; font-size: 12px; padding: 6px 12px; border-bottom: 1px solid rgba(250, 140, 22, 0.2);">
-                                    <marquee id="live-announcement-text" scrollamount="4">暂无公告</marquee>
+                                    <div id="live-announcement-text"></div>
                                 </div>
 
                                 <div id="live-player-area"
@@ -847,7 +847,7 @@
                                                 style="padding: 0 15px; height: 28px; font-size: 12px;"
                                                 disabled>发送</button>
                                             <span id="gift-panel-arrow"
-                                                style="font-size: 12px; color: #999; transition: transform 0.2s;">▼</span>
+                                                style="font-size: 12px; color: #999; transition: transform 0.2s;"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                                         </div>
                                     </div>
 
@@ -878,8 +878,7 @@
                                         style="padding: 10px 15px; background: var(--input-bg); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
                                         <span style="font-weight: bold; font-size: 13px; color: var(--text);">🏆
                                             贡献值榜</span>
-                                        <button class="btn btn-secondary" onclick="fetchLiveRank()"
-                                            style="height: 24px; padding: 0 8px; font-size: 11px;">刷新</button>
+                                        <button type="button" class="live-rank-header-button live-rank-compact" onclick="fetchLiveRank()" title="刷新贡献榜" aria-label="刷新贡献榜"><span class="ui-glyph ui-glyph-refresh" aria-hidden="true"></span></button>
                                     </div>
                                     <div id="live-rank-list"
                                         style="max-height: 250px; overflow-y: auto; padding: 10px;">
@@ -1023,7 +1022,7 @@
                                                     aria-controls="login-client-profile-dropdown" onclick="toggleLoginClientProfileDropdown()">
                                                     <span id="login-client-profile-display">口袋48</span>
                                                 </button>
-                                                <span class="flip-default-dropdown-arrow" aria-hidden="true">▼</span>
+                                                <span class="flip-default-dropdown-arrow" aria-hidden="true"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                                                 <div id="login-client-profile-dropdown" class="suggestion-box" role="listbox" aria-label="登录身份">
                                                     <button type="button" class="suggestion-item" role="option" data-profile="pocket48" aria-selected="true"
                                                         tabindex="-1" onclick="selectLoginClientProfile('pocket48')">口袋48</button>
@@ -1437,8 +1436,8 @@
                                 <button id="official-site-music-play-btn"
                                     class="player-toggle-icon is-play official-site-music-play-toggle" type="button"
                                     title="播放或暂停" aria-label="播放或暂停" onclick="toggleOfficialSiteMusicPlay()">
-                                    <span class="audio-icon-play"></span>
-                                    <span class="audio-icon-pause"><span></span><span></span></span>
+                                    <span class="audio-icon-play" aria-hidden="true"></span>
+                                    <span class="audio-icon-pause" aria-hidden="true"></span>
                                 </button>
                                 <button class="player-step-btn" type="button" title="下一首" aria-label="下一首"
                                     onclick="playOfficialSiteNext()">
@@ -1465,10 +1464,8 @@
                                 <button id="official-site-music-play-mode-btn" class="player-mini-btn player-mode-btn"
                                     type="button" onclick="cycleOfficialSiteMusicPlayMode()" title="当前模式：顺序">
                                     <svg viewBox="0 0 24 24" aria-hidden="true">
-                                        <path d="M4 7h14" />
-                                        <path d="M15 4l3 3-3 3" />
-                                        <path d="M20 17H6" />
-                                        <path d="M9 14l-3 3 3 3" />
+                                        <path d="M3 11v-1a4 4 0 0 1 4-4h14m-3-3 3 3-3 3" />
+                                        <path d="M21 13v1a4 4 0 0 1-4 4H3m3 3-3-3 3-3" />
                                     </svg>
                                 </button>
                                 <button id="official-site-music-playlist-btn" class="player-mini-btn player-mode-btn"
@@ -1545,7 +1542,7 @@
                                         <input id="auto-fetch-room-type-display" type="text" class="input-control"
                                             placeholder="请先选择成员" readonly disabled
                                             onclick="toggleAutoMessageFetchDropdown('roomType')">
-                                        <span class="auto-fetch-dropdown-arrow">▼</span>
+                                        <span class="auto-fetch-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                                         <div id="auto-fetch-room-type-dropdown" class="suggestion-box auto-fetch-option-dropdown">
                                             <div class="suggestion-item"
                                                 onclick="selectAutoMessageFetchOption('roomType', 'all', '所有房间')">所有房间</div>
@@ -1562,7 +1559,7 @@
                                         <input id="auto-fetch-message-scope-display" type="text" class="input-control"
                                             placeholder="请先选择成员" readonly disabled
                                             onclick="toggleAutoMessageFetchDropdown('messageScope')">
-                                        <span class="auto-fetch-dropdown-arrow">▼</span>
+                                        <span class="auto-fetch-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                                         <div id="auto-fetch-message-scope-dropdown" class="suggestion-box auto-fetch-option-dropdown">
                                             <div class="suggestion-item"
                                                 onclick="selectAutoMessageFetchOption('messageScope', 'member', '只看成员')">只看成员</div>
@@ -1577,7 +1574,7 @@
                                         <input id="auto-fetch-interval-display" type="text" class="input-control"
                                             placeholder="请先选择成员" readonly disabled
                                             onclick="toggleAutoMessageFetchDropdown('intervalMinutes')">
-                                        <span class="auto-fetch-dropdown-arrow">▼</span>
+                                        <span class="auto-fetch-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                                         <div id="auto-fetch-interval-dropdown" class="suggestion-box auto-fetch-option-dropdown">
                                             <div class="suggestion-item"
                                                 onclick="selectAutoMessageFetchOption('intervalMinutes', 1, '1 分钟')">1 分钟</div>
@@ -1716,7 +1713,7 @@
                                         <input type="text" id="private-message-flip-answer-display"
                                             class="input-control private-message-flip-dropdown-input" value="文字翻牌"
                                             readonly onclick="togglePrivateMessageFlipAnswerDropdown()" disabled>
-                                        <div class="private-message-flip-dropdown-arrow">▼</div>
+                                        <div class="private-message-flip-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                                         <div id="private-message-flip-answer-dropdown" class="suggestion-box"></div>
                                     </div>
                                 </div>
@@ -1728,7 +1725,7 @@
                                         <input type="text" id="private-message-flip-privacy-display"
                                             class="input-control private-message-flip-dropdown-input" value="公开"
                                             readonly onclick="togglePrivateMessageFlipPrivacyDropdown()" disabled>
-                                        <div class="private-message-flip-dropdown-arrow">▼</div>
+                                        <div class="private-message-flip-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                                         <div id="private-message-flip-privacy-dropdown" class="suggestion-box">
                                             <div class="suggestion-item"
                                                 onclick="selectPrivateMessageFlipPrivacy('1', '公开')">公开</div>
@@ -1903,8 +1900,8 @@
                                         </button>
                                         <button id="custom-play-btn"
                                             class="player-toggle-icon is-play official-site-music-play-toggle" type="button">
-                                            <span class="audio-icon-play"></span>
-                                            <span class="audio-icon-pause"><span></span><span></span></span>
+                                            <span class="audio-icon-play" aria-hidden="true"></span>
+                                            <span class="audio-icon-pause" aria-hidden="true"></span>
                                         </button>
                                         <button class="player-step-btn" type="button" title="下一首" aria-label="下一首"
                                             onclick="playNextAudioProgram()">
@@ -2052,8 +2049,8 @@
 
                     <div id="video-player-modal"
                         style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 2000; align-items: center; justify-content: center; flex-direction: column;">
-                        <button onclick="closeVideoPlayer()"
-                            style="position: absolute; top: 64px; right: 20px; z-index: 2001; padding: 0; background: none; border: none; color: white; font-size: 34px; line-height: 1; cursor: pointer;">&times;</button>
+                        <button type="button" aria-label="关闭视频" onclick="closeVideoPlayer()"
+                            style="position: absolute; top: 64px; right: 20px; z-index: 2001; padding: 0; background: none; border: none; color: white; font-size: 34px; line-height: 1; cursor: pointer;"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
                         <video id="main-video-player" controls
                             style="max-width: 90%; max-height: 80%; border-radius: 8px; box-shadow: 0 0 30px rgba(0,0,0,0.5);"></video>
                         <div id="video-player-info" style="color: white; margin-top: 15px; text-align: center;">
@@ -2146,9 +2143,9 @@
                                         </svg>
                                     </button>
                                     <button id="music-play-btn" class="player-toggle-icon is-play"
-                                        style="width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--primary); color: white; display: flex; justify-content: center; align-items: center; cursor: pointer; font-size: 14px; flex-shrink: 0; box-shadow: 0 4px 10px rgba(155, 106, 156, 0.3); transition: transform 0.1s;">
-                                        <span class="audio-icon-play"></span>
-                                        <span class="audio-icon-pause"><span></span><span></span></span>
+                                        style="width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--primary); color: white; display: flex; justify-content: center; align-items: center; cursor: pointer; font-size: 14px; flex-shrink: 0; box-shadow: 0 4px 10px rgba(var(--desktop-accent-rgb, 155, 106, 156), 0.3); transition: transform 0.1s;">
+                                        <span class="audio-icon-play" aria-hidden="true"></span>
+                                        <span class="audio-icon-pause" aria-hidden="true"></span>
                                     </button>
                                     <button class="player-step-btn" type="button" title="下一首" aria-label="下一首"
                                         onclick="playNextMusic()">
@@ -2188,8 +2185,16 @@
 
                                     <div class="media-player-volume"
                                         style="display: flex; align-items: center; gap: 6px; margin-left: 5px; border-left: 1px solid var(--border); padding-left: 12px;">
-                                        <span id="music-volume-icon" title="静音/恢复"
-                                            style="cursor: pointer; font-size: 14px; color: var(--text-sub); user-select: none; width: 16px; text-align: center;">🔊</span>
+                                        <button id="music-volume-icon" type="button" title="静音/恢复" aria-label="静音/恢复" data-volume="high">
+                                            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                                                <path fill="currentColor" d="M1 7a1 1 0 0 1 1-1h2.3l3.1-2.6A.8.8 0 0 1 8.7 4v10a.8.8 0 0 1-1.3.6L4.3 12H2a1 1 0 0 1-1-1Z"/>
+                                                <g fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round">
+                                                    <path class="volume-inner" d="M11.3 6.3a4.3 4.3 0 0 1 0 5.4"/>
+                                                    <path class="volume-outer" d="M13.9 3.9a7.7 7.7 0 0 1 0 10.2"/>
+                                                    <path class="volume-muted" d="M11.6 6.9l4.2 4.2m0-4.2-4.2 4.2"/>
+                                                </g>
+                                            </svg>
+                                        </button>
                                         <input type="range" id="music-volume-bar" min="0" max="1" step="0.01" value="1"
                                             class="premium-slider" style="width: 60px;">
                                     </div>
@@ -2258,16 +2263,16 @@
                                                     <div class="flip-calendar-header">
                                                         <div class="flip-calendar-nav-group">
                                                             <button type="button" class="flip-calendar-nav flip-calendar-nav-year"
-                                                                onclick="shiftFlipDateCalendarYear(-1)" aria-label="上一年">«</button>
+                                                                onclick="shiftFlipDateCalendarYear(-1)" aria-label="上一年"><span class="ui-glyph ui-glyph-first" aria-hidden="true"></span></button>
                                                             <button type="button" class="flip-calendar-nav"
-                                                                onclick="shiftFlipDateCalendarMonth(-1)" aria-label="上个月">‹</button>
+                                                                onclick="shiftFlipDateCalendarMonth(-1)" aria-label="上个月"><span class="ui-glyph ui-glyph-prev" aria-hidden="true"></span></button>
                                                         </div>
                                                         <div id="flip-date-calendar-label" class="flip-calendar-title"></div>
                                                         <div class="flip-calendar-nav-group">
                                                             <button type="button" class="flip-calendar-nav"
-                                                                onclick="shiftFlipDateCalendarMonth(1)" aria-label="下个月">›</button>
+                                                                onclick="shiftFlipDateCalendarMonth(1)" aria-label="下个月"><span class="ui-glyph ui-glyph-next" aria-hidden="true"></span></button>
                                                             <button type="button" class="flip-calendar-nav flip-calendar-nav-year"
-                                                                onclick="shiftFlipDateCalendarYear(1)" aria-label="下一年">»</button>
+                                                                onclick="shiftFlipDateCalendarYear(1)" aria-label="下一年"><span class="ui-glyph ui-glyph-last" aria-hidden="true"></span></button>
                                                         </div>
                                                     </div>
                                                     <div class="flip-calendar-weekdays">
@@ -2298,7 +2303,7 @@
 
                                         <div
                                             style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                            ▼
+                                            <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>
                                         </div>
 
                                         <div id="flip-type-dropdown" class="suggestion-box"
@@ -2318,7 +2323,7 @@
 
                                         <div
                                             style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                            ▼
+                                            <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>
                                         </div>
 
                                         <div id="flip-visibility-dropdown" class="suggestion-box"
@@ -2337,7 +2342,7 @@
 
                                         <div
                                             style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                            ▼
+                                            <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>
                                         </div>
 
                                         <div id="flip-sort-dropdown" class="suggestion-box"
@@ -2356,7 +2361,7 @@
 
                                         <div
                                             style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                            ▼
+                                            <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>
                                         </div>
 
                                         <div id="flip-member-filter-dropdown" class="suggestion-box"
@@ -2449,7 +2454,7 @@
 
                                                 <div
                                                     style="position: absolute; right: 10px; top: 10px; pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                                    ▼</div>
+                                                    <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
 
                                                 <div id="flip-answer-dropdown" class="suggestion-box"
                                                     style="display: none;">
@@ -2469,7 +2474,7 @@
 
                                                 <div
                                                     style="position: absolute; right: 10px; top: 10px; pointer-events: none; color: var(--text-sub); font-size: 12px;">
-                                                    ▼</div>
+                                                    <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
 
                                                 <div id="flip-privacy-dropdown" class="suggestion-box"
                                                     style="display: none;">
@@ -2557,44 +2562,20 @@
                                 <span id="room-album-status" style="display: none;"></span>
                             </div>
 
-                            <div class="Box-row" style="z-index: 100; position: relative;">
-                                <div style="display: flex; gap: 15px; margin-bottom: 15px;">
-
-                                    <div class="search-wrapper" style="flex: 1;">
-                                        <label
-                                            style="font-size: 12px; color: var(--text-sub); display:block; margin-bottom:5px;">搜索成员</label>
-                                        <input type="text" id="room-album-member-input" class="input-control"
-                                            placeholder="请输入成员名" oninput="handleRoomAlbumSearch(this.value)"
-                                            onfocus="handleRoomAlbumSearch(this.value)">
-                                        <div id="room-album-search-results" class="suggestion-box"></div>
-                                    </div>
-
-                                    <div style="flex: 1.25;">
-                                        <label id="room-album-channel-label"
-                                            style="font-size: 12px; color: var(--text-sub); display:block; margin-bottom:5px;">大房间
-                                            Channel ID</label>
-                                        <div style="display:flex; gap:10px; align-items:stretch;">
-                                            <input type="text" id="room-album-channel-id" class="input-control"
-                                                placeholder="大房间 Channel ID">
-                                            <button type="button" id="btn-toggle-room-album-room-type"
-                                                class="btn btn-secondary"
-                                                style="width: 104px; flex-shrink: 0;"
-                                                onclick="toggleRoomAlbumRoomType()">大房间</button>
-                                        </div>
-                                    </div>
-
+                            <div class="member-search-toolbar" style="position: relative; z-index: 100; display: flex; align-items: center; gap: 10px;">
+                                <div class="search-wrapper" style="flex: 1; min-width: 0; margin-bottom: 0;">
+                                    <input type="text" id="room-album-member-input" class="input-control"
+                                        placeholder="请输入成员名" aria-label="成员名" oninput="handleRoomAlbumSearch(this.value)"
+                                        onfocus="handleRoomAlbumSearch(this.value)">
+                                    <input type="hidden" id="room-album-channel-id">
+                                    <div id="room-album-search-results" class="suggestion-box"></div>
                                 </div>
-
-                                <div style="display: flex; flex-direction: column; gap: 10px;">
-                                    <div style="display: flex; gap: 10px;">
-                                        <button class="btn btn-primary" style="flex: 1;"
-                                            onclick="fetchRoomAlbum(false)">查询最新</button>
-                                        <button id="btn-room-album-all" class="btn btn-secondary" style="flex: 1;"
-                                            onclick="fetchAllRoomAlbum()">加载全部</button>
-                                    </div>
-                                    <button id="btn-room-album-dl-all" class="btn btn-secondary" style="width: 100%;"
-                                        onclick="downloadAllRoomAlbum()">一键下载</button>
-                                </div>
+                                <button type="button" id="btn-toggle-room-album-room-type" class="btn btn-secondary"
+                                    onclick="toggleRoomAlbumRoomType()">大房间</button>
+                                <button type="button" id="btn-room-album-page" class="btn btn-secondary web-hidden"
+                                    onclick="downloadAllRoomAlbum(false)">下载本页</button>
+                                <button type="button" id="btn-room-album-dl-all" class="btn btn-secondary web-hidden"
+                                    onclick="downloadAllRoomAlbum(true)">下载全部</button>
                             </div>
 
                             <div id="room-album-result-container" style="margin-top: 20px;"></div>
@@ -2609,19 +2590,13 @@
                                 <span id="member-weibo-status" style="display: none;"></span>
                             </div>
 
-                            <div class="Box-row member-search-toolbar" style="z-index: 100; position: relative;">
+                            <div class="member-search-toolbar" style="z-index: 100; position: relative;">
                                 <div class="search-wrapper">
                                     <input type="hidden" id="member-weibo-member-id">
                                     <input type="text" id="member-weibo-member-input" class="input-control"
                                         placeholder="请输入成员名" aria-label="成员名" oninput="handleMemberWeiboSearch(this.value)"
                                         onfocus="handleMemberWeiboSearch(this.value)">
                                     <div id="member-weibo-search-results" class="suggestion-box"></div>
-                                </div>
-                                <div class="member-search-actions" style="display: flex; gap: 10px; margin-top: 10px;">
-                                    <button id="btn-member-weibo-query" class="btn btn-primary" style="flex: 1;"
-                                        onclick="fetchMemberWeibo(false)">查询最新</button>
-                                    <button id="btn-member-weibo-all" class="btn btn-secondary" style="flex: 1;"
-                                        onclick="fetchAllMemberWeibo()">加载全部</button>
                                 </div>
                             </div>
 
@@ -2636,17 +2611,13 @@
                                 <h2 class="page-title">成员动态</h2>
                             </div>
 
-                            <div class="Box-row member-search-toolbar" style="z-index: 100; position: relative;">
+                            <div class="member-search-toolbar" style="z-index: 100; position: relative;">
                                 <div class="search-wrapper">
                                     <input type="hidden" id="member-dynamic-member-id">
                                     <input type="text" id="member-dynamic-member-input" class="input-control"
                                         placeholder="请输入成员名" aria-label="成员名" oninput="handleMemberDynamicSearch(this.value)"
                                         onfocus="handleMemberDynamicSearch(this.value)">
                                     <div id="member-dynamic-search-results" class="suggestion-box"></div>
-                                </div>
-                                <div class="member-search-actions" style="display: flex; gap: 10px; margin-top: 10px;">
-                                    <button id="btn-member-dynamic-query" class="btn btn-primary" style="flex: 1;"
-                                        onclick="fetchMemberDynamic()">查询</button>
                                 </div>
                             </div>
 
@@ -2687,17 +2658,13 @@
                                 <span id="photos-status" style="display: none;"></span>
                             </div>
 
-                            <div class="Box-row photos-search-toolbar" style="z-index: 100; position: relative;">
+                            <div class="member-search-toolbar" style="z-index: 100; position: relative;">
                                 <div class="search-wrapper">
                                     <input type="text" id="photo-member-input" class="input-control"
                                         placeholder="请输入成员名" aria-label="成员名" oninput="handlePhotoSearch(this.value)"
                                         onfocus="handlePhotoSearch(this.value)">
                                     <input type="hidden" id="photo-member-id">
                                     <div id="photo-search-results" class="suggestion-box"></div>
-                                </div>
-                                <div class="btn-grid" style="margin-top: 10px; grid-template-columns: 1fr;">
-                                    <button id="btn-photos-query" class="btn btn-primary"
-                                        onclick="fetchAllMemberPhotos()">查询</button>
                                 </div>
                             </div>
 
@@ -2712,7 +2679,7 @@
                                 <h2 class="page-title">成员档案</h2>
                             </div>
 
-                            <div class="Box-row member-search-toolbar" style="z-index: 100; position: relative;">
+                            <div class="member-search-toolbar" style="z-index: 100; position: relative;">
                                 <div class="search-wrapper">
                                     <input type="text" id="profile-member-input" class="input-control"
                                         placeholder="请输入成员名" aria-label="成员名" oninput="handleProfileSearch(this.value)"
@@ -2720,8 +2687,6 @@
                                     <input type="hidden" id="profile-member-id">
                                     <div id="profile-search-results" class="suggestion-box"></div>
                                 </div>
-                                <button class="btn btn-primary" onclick="loadStarProfile()"
-                                    style="width: 100%;">查询</button>
                             </div>
 
                             <div id="profile-result-container" style="margin-top: 20px;"></div>
@@ -3182,7 +3147,7 @@
             <div class="modal-header">
                 <span class="modal-title" id="openlive-participants-modal-title">参与成员</span>
                 <button type="button" class="close-btn openlive-participants-modal-close"
-                    onclick="closeOpenLiveParticipantsModal()" aria-label="关闭">×</button>
+                    onclick="closeOpenLiveParticipantsModal()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body openlive-participants-modal-body">
                 <div id="openlive-participants-modal-status" class="openlive-participants-modal-status">正在读取参与成员...</div>
@@ -3196,7 +3161,7 @@
             aria-labelledby="flip-default-settings-title">
             <div class="modal-header">
                 <span class="modal-title" id="flip-default-settings-title">默认设置</span>
-                <span class="close-btn" onclick="closeFlipDefaultSettings()">×</span>
+                <button type="button" class="close-btn" onclick="closeFlipDefaultSettings()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body flip-default-settings-body">
                 <div class="flip-default-settings-field">
@@ -3206,7 +3171,7 @@
                         <input type="text" id="flip-default-answer-display" class="input-control"
                             value="文字翻牌" readonly
                             onclick="toggleFlipDefaultSettingsDropdown('answer')">
-                        <span class="flip-default-dropdown-arrow">▼</span>
+                        <span class="flip-default-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                         <div id="flip-default-answer-dropdown" class="suggestion-box">
                             <div class="suggestion-item"
                                 onclick="selectFlipDefaultSetting('answer', '1', '文字翻牌')">文字翻牌</div>
@@ -3224,7 +3189,7 @@
                         <input type="text" id="flip-default-privacy-display" class="input-control"
                             value="公开（所有人可见）" readonly
                             onclick="toggleFlipDefaultSettingsDropdown('privacy')">
-                        <span class="flip-default-dropdown-arrow">▼</span>
+                        <span class="flip-default-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                         <div id="flip-default-privacy-dropdown" class="suggestion-box">
                             <div class="suggestion-item"
                                 onclick="selectFlipDefaultSetting('privacy', '1', '公开（所有人可见）')">公开（所有人可见）</div>
@@ -3247,7 +3212,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="modal-title">房间消息互动榜</span>
-                <span class="close-btn" onclick="closeUserAnalysis()">×</span>
+                <button type="button" class="close-btn" onclick="closeUserAnalysis()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body" id="userListContainer">
                 <div class="empty-state">正在分析...</div>
@@ -3258,7 +3223,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="modal-title">每日消息统计</span>
-                <span class="close-btn" onclick="closeDateAnalysis()">×</span>
+                <button type="button" class="close-btn" onclick="closeDateAnalysis()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body" id="dateListContainer">
                 <div class="empty-state">正在分析...</div>
@@ -3269,7 +3234,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="modal-title">弹幕榜</span>
-                <span class="close-btn" onclick="closeDanmuAnalysis()">×</span>
+                <button type="button" class="close-btn" onclick="closeDanmuAnalysis()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body" id="danmuAnalysisList">
                 <div class="empty-state">正在分析...</div>
@@ -3280,7 +3245,7 @@
         <div class="modal-content" style="max-width: 700px;">
             <div class="modal-header">
                 <span class="modal-title">消息上下文</span>
-                <span class="close-btn" onclick="closeContextModal()">×</span>
+                <button type="button" class="close-btn" onclick="closeContextModal()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body" id="contextListContainer" style="background: var(--bg); padding: 20px;"></div>
         </div>
@@ -3289,7 +3254,7 @@
         <div class="modal-content followed-user-profile-modal">
             <div class="modal-header">
                 <span class="modal-title">用户主页</span>
-                <span class="close-btn" onclick="closeFollowedUserProfile()">×</span>
+                <button type="button" class="close-btn" onclick="closeFollowedUserProfile()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body followed-user-profile-body" id="followed-user-profile-body">
                 <div class="empty-state">正在加载...</div>
@@ -3301,7 +3266,7 @@
             aria-labelledby="followed-room-essence-detail-title">
             <div class="modal-header">
                 <span class="modal-title" id="followed-room-essence-detail-title">精华消息</span>
-                <button type="button" class="close-btn followed-room-essence-detail-close" aria-label="关闭">×</button>
+                <button type="button" class="close-btn followed-room-essence-detail-close" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body followed-room-essence-detail-body">
                 <div class="followed-room-essence-detail-meta">
@@ -3328,7 +3293,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="modal-title">翻牌数据统计</span>
-                <span class="close-btn" onclick="closeFlipAnalysis()">×</span>
+                <button type="button" class="close-btn" onclick="closeFlipAnalysis()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body" id="flipAnalysisContainer" style="padding: 0;">
                 <div class="empty-state">正在分析...</div>
@@ -3339,7 +3304,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="modal-title">房间礼物贡献榜</span>
-                <span class="close-btn" onclick="closeGiftAnalysis()">×</span>
+                <button type="button" class="close-btn" onclick="closeGiftAnalysis()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body" id="giftAnalysisList">
                 <div class="empty-state">正在计算...</div>
@@ -3354,15 +3319,10 @@
                     <button type="button" id="btn-live-rank-refresh" class="live-rank-header-button"
                         onclick="fetchLiveRank(null, 'live-rank-modal-list')"
                         title="刷新贡献榜" aria-label="刷新贡献榜">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
-                            <path d="M21 3v5h-5"/>
-                            <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
-                            <path d="M8 16H3v5"/>
-                        </svg>
+                        <span class="ui-glyph ui-glyph-refresh" aria-hidden="true"></span>
                     </button>
                     <button type="button" class="live-rank-header-button" onclick="closeLiveRankModal()" title="关闭" aria-label="关闭">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                        <span class="ui-glyph ui-glyph-close" aria-hidden="true"></span>
                     </button>
                 </div>
             </div>
@@ -3381,7 +3341,7 @@
         <div class="modal-content auto-live-record-modal">
             <div class="modal-header">
                 <span class="modal-title">直播自动录制</span>
-                <span class="close-btn" onclick="closeAutoLiveRecordModal()">×</span>
+                <button type="button" class="close-btn" onclick="closeAutoLiveRecordModal()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body auto-live-record-body">
                 <label class="auto-live-record-switch-row">
@@ -3413,7 +3373,7 @@
         <div class="modal-content auto-live-record-modal">
             <div class="modal-header">
                 <span class="modal-title">上麦自动录制</span>
-                <span class="close-btn" onclick="closeAutoRoomRadioRecordModal()">×</span>
+                <button type="button" class="close-btn" onclick="closeAutoRoomRadioRecordModal()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body auto-live-record-body">
                 <label class="auto-live-record-switch-row">
@@ -3445,7 +3405,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="modal-title">用户发言活跃榜</span>
-                <span class="close-btn" onclick="closeSpeechAnalysis()">×</span>
+                <button type="button" class="close-btn" onclick="closeSpeechAnalysis()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body" id="speechAnalysisList">
                 <div class="empty-state">正在统计...</div>
@@ -3481,7 +3441,7 @@
 
     <div id="pocket-sigua-login-modal" class="modal-overlay pocket-registration-overlay">
         <section class="modal-content pocket-registration-dialog" role="dialog" aria-modal="true" aria-labelledby="sigua-login-title">
-            <div class="modal-header"><strong id="sigua-login-title">丝瓜账号登录</strong><button type="button" class="btn btn-secondary" data-close-sigua-login aria-label="关闭">×</button></div>
+            <div class="modal-header"><strong id="sigua-login-title">丝瓜账号登录</strong><button type="button" class="close-btn" data-close-sigua-login aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button></div>
             <form id="pocket-sigua-login-form" class="pocket-registration-form pocket-sigua-login-form">
                 <label class="login-field-label" for="sigua-login-account">丝瓜账号</label>
                 <input id="sigua-login-account" class="input-control" autocomplete="username" maxlength="256" placeholder="请输入丝瓜账号" required>
@@ -3494,7 +3454,7 @@
     </div>
     <div id="pocket-registration-modal" class="modal-overlay pocket-registration-overlay">
         <section class="modal-content pocket-registration-dialog" role="dialog" aria-modal="true" aria-labelledby="registration-title">
-            <div class="modal-header"><strong id="registration-title">设置口袋48密码</strong><button type="button" class="btn btn-secondary" data-close-pocket-registration aria-label="关闭">×</button></div>
+            <div class="modal-header"><strong id="registration-title">设置口袋48密码</strong><button type="button" class="close-btn" data-close-pocket-registration aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button></div>
             <form id="pocket-registration-form" class="pocket-registration-form">
                 <div id="registration-password-fields">
                     <label for="registration-password">密码</label><input id="registration-password" type="password" class="input-control" autocomplete="new-password" minlength="6" maxlength="1024" placeholder="至少 6 位" required>

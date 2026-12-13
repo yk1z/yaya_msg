@@ -5,6 +5,7 @@ export function createPocketAuthFeature({
     ipcRenderer, resetAccountScopedSessionState, startFollowedRoomNotificationPolling,
     stopFollowedRoomNotificationPolling, updateLocalGiftDatabase, onAccountReady
 }) {
+    const statusDots = isWebRuntimeForAccountUi() ? '...' : '';
     let appToken = '';
     const AUTO_CHECKIN_ENABLED_KEY = 'yaya_auto_checkin_enabled';
     const AUTO_CHECKIN_LAST_DATE_KEY = 'yaya_auto_checkin_last_date';
@@ -403,7 +404,7 @@ export function createPocketAuthFeature({
         }
 
         try {
-            setMeet48LoginStatus('正在保存并验证...', 'muted');
+            setMeet48LoginStatus(`正在保存并验证${statusDots}`, 'muted');
             writeStoredMeet48Auth({ token, cookie, deviceId });
             clearMeet48AuthFields();
             const validation = await validateMeet48AuthSaved();
@@ -418,7 +419,7 @@ export function createPocketAuthFeature({
         const reader = new FileReader();
         reader.onload = async () => {
             try {
-                setMeet48LoginStatus('正在解析 HAR...', 'muted');
+                setMeet48LoginStatus(`正在解析 HAR${statusDots}`, 'muted');
                 const auth = extractMeet48AuthFromHarText(reader.result);
                 if (!auth.token || !auth.deviceId) {
                     throw new Error('HAR 中缺少 token 或 x-deviceid');
@@ -683,7 +684,7 @@ export function createPocketAuthFeature({
         const accountContext = capturePocketAccountContext(token);
         prepareAccountProfileMeta(accountContext);
         const request = ++accountRenameCountRequest;
-        if (!accountRenameCountLoaded) setRenameCountDisplay('读取中...', '读取中...');
+        if (!accountRenameCountLoaded) setRenameCountDisplay(`读取中${statusDots}`, `读取中${statusDots}`);
         try {
             const pa = window.getPA ? window.getPA() : null;
             const res = await ipcRenderer.invoke('fetch-user-rename-count', { token, pa });
@@ -720,7 +721,7 @@ export function createPocketAuthFeature({
         const accountContext = capturePocketAccountContext(token);
         prepareAccountProfileMeta(accountContext);
         const request = ++accountChickenBalanceRequest;
-        if (!accountChickenBalanceLoaded) balanceEl.innerText = window.YayaRendererUtils.t('读取中...');
+        if (!accountChickenBalanceLoaded) balanceEl.innerText = window.YayaRendererUtils.t(`读取中${statusDots}`);
         try {
             const pa = window.getPA ? window.getPA() : null;
             const res = await ipcRenderer.invoke('fetch-user-money', { token, pa });
@@ -1114,7 +1115,7 @@ export function createPocketAuthFeature({
         );
 
         autoCheckinInFlight = true;
-        updateAutoCheckinStatus('正在签到，请稍候...');
+        updateAutoCheckinStatus(`正在签到，请稍候${statusDots}`);
 
         try {
             const pa = window.getPA ? window.getPA() : null;
@@ -1353,16 +1354,16 @@ export function createPocketAuthFeature({
 
         if (btn) {
             btn.disabled = true;
-            btn.innerText = window.YayaRendererUtils.t('生成中...');
+            btn.innerText = window.YayaRendererUtils.t(`生成中${statusDots}`);
         }
         if (msgBox) msgBox.innerText = '';
         renderLive48QrAccountInfo(null);
         if (placeholder) {
             placeholder.style.display = 'flex';
-            placeholder.innerText = window.YayaRendererUtils.t('正在生成二维码...');
+            placeholder.innerText = window.YayaRendererUtils.t(`正在生成二维码${statusDots}`);
         }
         if (qrImg) qrImg.style.display = 'none';
-        setLive48QrMessage('正在连接 live.48.cn...');
+        setLive48QrMessage(`正在连接 live.48.cn${statusDots}`);
 
         try {
             const res = await ipcRenderer.invoke('login-create-qr');
@@ -1419,7 +1420,7 @@ export function createPocketAuthFeature({
 
         if (!answer) {
             btn.disabled = true;
-            btn.innerText = window.YayaRendererUtils.t('发送中...');
+            btn.innerText = window.YayaRendererUtils.t(`发送中${statusDots}`);
         }
 
         msgBox.innerText = '';
@@ -1465,7 +1466,7 @@ export function createPocketAuthFeature({
                         optBtn.innerText = opt.value;
 
                         optBtn.onclick = () => {
-                            verifyQuestion.innerText = window.YayaRendererUtils.t(`正在验证: ${opt.value}...`);
+                            verifyQuestion.innerText = window.YayaRendererUtils.t(`正在验证: ${opt.value}${statusDots}`);
                             verifyOptions.style.pointerEvents = 'none';
                             verifyOptions.style.opacity = '0.5';
 
@@ -1520,7 +1521,7 @@ export function createPocketAuthFeature({
         if (tokenInput) tokenInput.value = res.content.token;
         const msgDiv = document.getElementById('login-msg');
         msgDiv.style.color = '#28a745';
-        msgDiv.innerText = window.YayaRendererUtils.t('登录成功！正在跳转...');
+        msgDiv.innerText = window.YayaRendererUtils.t(`登录成功！正在跳转${statusDots}`);
         setTimeout(() => { if (loginGeneration === accountValidationGeneration) checkToken(); }, 500);
     }
 
@@ -1558,7 +1559,7 @@ export function createPocketAuthFeature({
         const loginButton = document.getElementById('btn-login-by-code');
         if (loginButton) loginButton.disabled = true;
 
-        msgDiv.innerText = window.YayaRendererUtils.t('登录中...');
+        msgDiv.innerText = window.YayaRendererUtils.t(`登录中${statusDots}`);
         msgDiv.style.color = 'var(--primary)';
 
         try {
@@ -1642,7 +1643,7 @@ export function createPocketAuthFeature({
             }
             if (tokenField && tokenField.value !== tokenInput) tokenField.value = tokenInput;
             if (msgBox) {
-                msgBox.innerText = window.YayaRendererUtils.t('正在验证身份...');
+                msgBox.innerText = window.YayaRendererUtils.t(`正在验证身份${statusDots}`);
                 msgBox.style.color = '#666';
             }
             window.setWebAccountAuthPending?.(true);
@@ -1839,7 +1840,7 @@ export function createPocketAuthFeature({
         const nickNameEl = document.getElementById('user-nickname');
         const originalName = nickNameEl.innerText;
 
-        nickNameEl.innerText = window.YayaRendererUtils.t(`正在切换...`);
+        nickNameEl.innerText = window.YayaRendererUtils.t(`正在切换${statusDots}`);
 
         try {
             const pa = window.getPA ? window.getPA() : null;

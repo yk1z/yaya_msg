@@ -397,15 +397,15 @@
                             <input type="hidden" id="invoice-year-month" value="${escapeHtml(yearMonth)}">
                             <button type="button" class="input-control invoice-month-trigger" onclick="toggleInvoiceMonthDropdown()">
                                 <span>${escapeHtml(getMonthDisplayText(yearMonth))}</span>
-                                <span class="invoice-control-arrow">▼</span>
+                                <span class="invoice-control-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>
                             </button>
                             <div id="invoice-month-dropdown" class="suggestion-box flip-date-dropdown invoice-month-dropdown">
                                 <div class="flip-date-panel invoice-month-panel">
                                     <div class="flip-calendar-shell">
                                         <div class="flip-calendar-header">
-                                            <button type="button" class="flip-calendar-nav flip-calendar-nav-year" onclick="changeInvoiceMonthYear(-1)">‹</button>
+                                            <button type="button" class="flip-calendar-nav flip-calendar-nav-year" onclick="changeInvoiceMonthYear(-1)" aria-label="上一年"><span class="ui-glyph ui-glyph-prev" aria-hidden="true"></span></button>
                                             <div class="flip-calendar-title">${monthPickerYear}年</div>
-                                            <button type="button" class="flip-calendar-nav flip-calendar-nav-year" onclick="changeInvoiceMonthYear(1)">›</button>
+                                            <button type="button" class="flip-calendar-nav flip-calendar-nav-year" onclick="changeInvoiceMonthYear(1)" aria-label="下一年"><span class="ui-glyph ui-glyph-next" aria-hidden="true"></span></button>
                                         </div>
                                         <div class="invoice-month-grid">${monthOptions}</div>
                                         <div class="flip-calendar-footer">
@@ -419,7 +419,7 @@
                             <input type="hidden" id="invoice-sort-order" value="${escapeHtml(formValues.sortMode)}">
                             <input type="text" id="invoice-sort-display" class="input-control invoice-dropdown-input"
                                 value="${escapeHtml(getSortDisplayText(formValues.sortMode))}" readonly onclick="toggleInvoiceSortDropdown()">
-                            <div class="invoice-dropdown-arrow">▼</div>
+                            <div class="invoice-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                             <div id="invoice-sort-dropdown" class="suggestion-box invoice-sort-dropdown">
                                 <div class="suggestion-item" onclick="selectInvoiceSortOrder('latest', '最新在前')">最新在前</div>
                                 <div class="suggestion-item" onclick="selectInvoiceSortOrder('earliest', '最早在前')">最早在前</div>
@@ -450,7 +450,7 @@
                             <input type="hidden" id="invoice-buyer-type" value="${escapeHtml(formValues.buyerType || '0')}">
                             <input type="text" id="invoice-buyer-type-display" class="input-control invoice-dropdown-input"
                                 value="${escapeHtml(getBuyerTypeDisplayText(formValues.buyerType))}" readonly onclick="toggleInvoiceBuyerTypeDropdown()">
-                            <div class="invoice-dropdown-arrow">▼</div>
+                            <div class="invoice-dropdown-arrow"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></div>
                             <div id="invoice-buyer-type-dropdown" class="suggestion-box invoice-sort-dropdown">
                                 <div class="suggestion-item" onclick="selectInvoiceBuyerType('0', '个人')">个人</div>
                                 <div class="suggestion-item" onclick="selectInvoiceBuyerType('1', '企业')">企业</div>
@@ -559,7 +559,7 @@
         while (cursor && !seenCursors.has(cursor) && page < 200) {
             page += 1;
             seenCursors.add(cursor);
-            setInvoiceStatus(`正在加载${label}第 ${page} 页...`, 'muted');
+            setInvoiceStatus(`正在加载${label}第 ${page} 页`, 'muted');
 
             const orderResult = await invoiceInvoke(
                 'fetch-invoice-order-list',
@@ -629,7 +629,7 @@
             state.selectedIds.clear();
         }
         renderInvoicePage();
-        setInvoiceStatus('正在加载...', 'muted');
+        setInvoiceStatus('正在加载', 'muted');
         try {
             const [configResult] = await Promise.all([
                 invoiceInvoke('fetch-invoice-config', {}, request.token)
@@ -736,7 +736,7 @@
             <div class="modal-content invoice-stats-modal">
                 <div class="modal-header">
                     <span class="modal-title">发票金额统计</span>
-                    <span class="close-btn" onclick="closeInvoiceStatsModal()">×</span>
+                    <button type="button" class="close-btn" onclick="closeInvoiceStatsModal()" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
                 </div>
                 <div class="modal-body" id="invoiceStatsContainer" style="padding: 0;"></div>
             </div>
@@ -913,7 +913,7 @@
 
         state.applying = true;
         renderInvoicePage();
-        setInvoiceStatus('正在提交...', 'muted');
+        setInvoiceStatus('正在提交', 'muted');
         try {
             const result = await invoiceInvoke('apply-electronic-invoice', payload, request.token);
             if (!isInvoiceRequestCurrent(request)) return;

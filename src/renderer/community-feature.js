@@ -1,4 +1,5 @@
 (function () {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createCommunityFeature = function createCommunityFeature(deps) {
@@ -247,7 +248,7 @@
                             <div class="community-compose-title">发布动态</div>
                             ${topicId ? `<div class="community-compose-subtitle">话题：${escapeHtml(topicName ? `#${topicName}` : topicId)}</div>` : ''}
                         </div>
-                        <button class="community-compose-close" type="button" aria-label="关闭">×</button>
+                        <button class="community-compose-close" type="button" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
                     </div>
                     <div class="community-compose-body">
                         <label class="community-compose-field">
@@ -587,7 +588,7 @@
                     <input id="community-comment-input-${escapeHtml(postId)}" class="community-comment-input" type="text" placeholder="写评论" onkeydown="if(event.key==='Enter') sendCommunityComment('${escapeJsString(postId)}')">
                     <button id="community-comment-send-${escapeHtml(postId)}" class="community-comment-send" onclick="sendCommunityComment('${escapeJsString(postId)}')">发送</button>
                 </div>
-                ${comments.length ? `<div class="community-comments-list">${html}</div>` : `<div class="community-comments-empty">${state.loading ? '正在读取评论...' : '暂无评论'}</div>`}
+                ${comments.length ? `<div class="community-comments-list">${html}</div>` : `<div class="community-comments-empty">${state.loading ? `正在读取评论${statusDots}` : '暂无评论'}</div>`}
                 ${state.hasMore ? `
                     <button class="community-comments-more" onclick="loadMoreCommunityComments('${escapeJsString(postId)}')">
                         ${state.loading ? '加载中' : '查看更多评论'}
@@ -833,15 +834,27 @@
         function renderCommunityItems(items, append = false) {
             const listEl = getListElement();
             if (!listEl) return;
+            const desktop = document.body.classList.contains('desktop-workspace');
+            const discovery = [];
             const html = items.map(item => {
                 const type = String(item?.type || '').toUpperCase();
-                if (type === 'BANNER') return renderBanner(item);
-                if (type === 'HOTTOPIC') return renderHotTopics(item);
                 if (type === 'POSTS') return renderPost(item);
+                const card = type === 'BANNER' ? renderBanner(item)
+                    : type === 'HOTTOPIC' ? renderHotTopics(item) : '';
+                if (!desktop) return card;
+                if (card) discovery.push(card);
                 return '';
             }).filter(Boolean).join('');
 
             if (!append) listEl.replaceChildren();
+            if (desktop && (html || discovery.length)) {
+                if (!listEl.querySelector('.community-post-stream')) {
+                    listEl.innerHTML = '<div class="community-post-stream"></div><aside class="community-discovery"></aside>';
+                }
+                if (html) listEl.querySelector('.community-post-stream').insertAdjacentHTML('beforeend', html);
+                if (discovery.length) listEl.querySelector('.community-discovery').insertAdjacentHTML('beforeend', discovery.join(''));
+                return;
+            }
             if (html) {
                 listEl.insertAdjacentHTML('beforeend', html);
             } else if (!append) {

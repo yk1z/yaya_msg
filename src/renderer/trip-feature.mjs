@@ -1,4 +1,6 @@
 export function createTripFeature(deps) {
+    const isDesktop = window.desktop?.platform !== 'web';
+    const statusDots = isDesktop ? '' : '...';
     const { escapeHtml, escapeJsString } = window.YayaRendererUtils;
     const {
         getAppToken,
@@ -13,8 +15,8 @@ export function createTripFeature(deps) {
         openExternal
     } = deps;
 
-    let tripLastTime = '0';
-    let tripLoading = false;
+    let activeRequest = null;
+    let selectedName = '';
 
     function getResultBox() {
         return document.getElementById('trip-search-results');
@@ -54,7 +56,10 @@ export function createTripFeature(deps) {
         if (!resultBox) return;
         const normalizedKeyword = String(keyword || '').trim();
         const idInput = document.getElementById('trip-member-id');
+        const hadSelection = isDesktop && !!idInput?.value;
+        if (hadSelection && normalizedKeyword === selectedName) return;
         if (idInput) idInput.value = '';
+        if (hadSelection) void fetchTripList();
 
         if (!normalizedKeyword) {
             resultBox.style.display = 'none';
@@ -101,7 +106,8 @@ export function createTripFeature(deps) {
         resultBox.style.display = 'block';
     }
 
-    function selectTripMember(name, memberId) {
+    function setTripMember(name, memberId) {
+        selectedName = String(name || '').trim();
         const input = document.getElementById('trip-member-input');
         const idInput = document.getElementById('trip-member-id');
         const resultBox = getResultBox();
@@ -113,11 +119,16 @@ export function createTripFeature(deps) {
         }
     }
 
+    function selectTripMember(name, memberId) {
+        setTripMember(name, memberId);
+        if (isDesktop) return fetchTripList();
+    }
+
     async function openTripById(memberId) {
         const normalizedMemberId = String(memberId || '').trim();
         if (!/^\d{1,32}$/.test(normalizedMemberId)) return false;
 
-        selectTripMember('', normalizedMemberId);
+        selectTripMember(isDesktop ? normalizedMemberId : '', normalizedMemberId);
         if (!getMemberDataLoaded() && typeof loadMemberData === 'function') {
             try {
                 await loadMemberData();
@@ -133,8 +144,9 @@ export function createTripFeature(deps) {
             item?.ownerId,
             item?.memberId
         ].some(value => String(value || '') === normalizedMemberId));
-        selectTripMember(member?.ownerName || member?.name || '', normalizedMemberId);
-        if (!tripLoading) setTimeout(() => fetchTripList(), 0);
+        if (isDesktop && getMemberId() !== normalizedMemberId) return false;
+        setTripMember(member?.ownerName || member?.name || (isDesktop ? normalizedMemberId : ''), normalizedMemberId);
+        if (!isDesktop && !activeRequest) setTimeout(() => fetchTripList(), 0);
         return true;
     }
 
@@ -236,23 +248,24 @@ export function createTripFeature(deps) {
             showToast('请先在“账号设置”中登录');
             return;
         }
-        if (!container || tripLoading) return;
+        if (!container || (activeRequest && (!isDesktop || activeRequest.memberId === memberId))) return;
         if (memberId && typeof window.syncWebTripRoute === 'function') {
             window.syncWebTripRoute(memberId);
         } else if (!memberId && typeof window.syncWebTripListRoute === 'function') {
             window.syncWebTripListRoute();
         }
 
-        tripLoading = true;
-        const button = document.getElementById('btn-trip-query');
+        const request = { memberId };
+        activeRequest = request;
+        const button = isDesktop ? null : document.getElementById('btn-trip-query');
         const originalText = button?.innerText || '';
         if (button) {
             button.disabled = true;
             button.innerText = window.YayaRendererUtils.t('加载中');
         }
 
-        tripLastTime = '0';
-        container.innerHTML = '<div class="empty-state">正在读取行程...</div>';
+        let tripLastTime = '0';
+        container.innerHTML = `<div class="empty-state">正在读取行程${statusDots}</div>`;
 
         try {
             const pa = typeof window.getPA === 'function' ? window.getPA() : null;
@@ -275,6 +288,7 @@ export function createTripFeature(deps) {
                     isMore
                 });
 
+                if (activeRequest !== request) return;
                 if (!result?.success || !result.content) {
                     throw new Error(result?.msg || '获取行程失败');
                 }
@@ -295,19 +309,22 @@ export function createTripFeature(deps) {
                 container.innerHTML = '<div class="empty-state">暂无行程</div>';
             }
         } catch (error) {
+            if (activeRequest !== request) return;
             container.innerHTML = `<div class="placeholder-tip"><h3>加载失败</h3><p>${escapeHtml(error.message || error)}</p></div>`;
         } finally {
-            tripLoading = false;
-            if (button) {
-                button.disabled = false;
-                button.innerText = originalText;
+            if (activeRequest === request) {
+                activeRequest = null;
+                if (button) {
+                    button.disabled = false;
+                    button.innerText = originalText;
+                }
             }
         }
     }
 
     function ensureTripListLoaded() {
         const container = document.getElementById('trip-result-container');
-        if (!container || tripLoading) return;
+        if (!container || activeRequest) return;
         if (container.children.length > 0 || String(container.textContent || '').trim()) return;
         void fetchTripList();
     }

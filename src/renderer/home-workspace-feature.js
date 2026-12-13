@@ -19,7 +19,7 @@
         trigger.setAttribute('aria-controls', menuId);
         const arrow = document.createElement('span');
         arrow.className = 'flip-default-dropdown-arrow';
-        arrow.textContent = '▼';
+        arrow.innerHTML = '<span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>';
         arrow.setAttribute('aria-hidden', 'true');
         const menu = document.createElement('div');
         menu.id = menuId;
@@ -214,7 +214,7 @@
             card.id = 'desktop-sidebar-defaults';
             card.className = 'Box-row gift-effects-settings-card';
             const heading = document.createElement('h3');
-            heading.textContent = '默认打开';
+            heading.textContent = '默认按钮';
             card.appendChild(heading);
             for (const button of railButtons) {
                 const category = button.dataset.category;
@@ -227,7 +227,7 @@
                 name.textContent = title;
                 const select = document.createElement('select');
                 select.id = `desktop-sidebar-default-${category}`;
-                select.setAttribute('aria-label', `${title}默认打开`);
+                select.setAttribute('aria-label', `${title}默认按钮`);
                 for (const [route, label] of [['', '不打开'], ...entries]) {
                     const option = document.createElement('option');
                     option.value = route;
@@ -247,7 +247,7 @@
                     } catch (_) {
                         select.value = defaults[category] || '';
                         sync();
-                        window.showToast?.('保存默认打开设置失败，请重试');
+                        window.showToast?.('保存默认按钮设置失败，请重试');
                     }
                 });
                 row.append(name, picker);
@@ -670,39 +670,50 @@
                 autoCheckinCard?.remove();
             }
 
-            const downloadRow = document.createElement('label');
-            downloadRow.className = 'gift-effects-setting-row';
-            const downloadCopy = document.createElement('span');
-            const downloadName = document.createElement('strong');
-            downloadName.textContent = '下载按钮';
-            const downloadHint = document.createElement('span');
-            downloadHint.id = 'message-download-buttons-description';
-            downloadHint.textContent = '在消息检索和翻牌历史的媒体旁显示下载按钮';
-            downloadCopy.append(downloadName, downloadHint);
-            const downloadToggle = document.createElement('input');
-            downloadToggle.type = 'checkbox';
-            downloadToggle.id = 'message-download-buttons-enabled';
-            downloadToggle.className = 'gift-effects-setting-switch';
-            downloadToggle.setAttribute('role', 'switch');
-            downloadToggle.setAttribute('aria-label', '下载按钮');
-            downloadToggle.setAttribute('aria-describedby', downloadHint.id);
-            const downloadButtonsKey = 'messageDownloadButtonsEnabled';
-            const applyDownloadButtonsSetting = () => {
-                document.documentElement.classList.toggle('message-download-buttons-hidden', !downloadToggle.checked);
-            };
-            downloadToggle.checked = window.desktop.appSettings?.getSettingValueSync?.(downloadButtonsKey, false) === true;
-            applyDownloadButtonsSetting();
-            downloadToggle.addEventListener('change', () => {
-                try {
-                    window.desktop.appSettings.setSettingValueSync(downloadButtonsKey, downloadToggle.checked);
-                    applyDownloadButtonsSetting();
-                } catch (_) {
-                    downloadToggle.checked = !downloadToggle.checked;
-                    window.showToast?.('保存下载按钮设置失败，请重试');
+            for (const { id, key, title, description, defaultEnabled } of [
+                {
+                    id: 'message-download-buttons', key: 'messageDownloadButtonsEnabled',
+                    title: '下载按钮', description: '在消息检索和翻牌历史的媒体旁显示下载按钮', defaultEnabled: false
+                },
+                {
+                    id: 'lyric-calibration-button', key: 'lyricCalibrationButtonEnabled',
+                    title: '校准按钮', description: '在音乐歌词页显示歌词进度校准按钮', defaultEnabled: true
                 }
-            });
-            downloadRow.append(downloadCopy, downloadToggle);
-            card.appendChild(downloadRow);
+            ]) {
+                const row = document.createElement('label');
+                row.className = 'gift-effects-setting-row';
+                const copy = document.createElement('span');
+                const name = document.createElement('strong');
+                name.textContent = title;
+                const hint = document.createElement('span');
+                hint.id = id + '-description';
+                hint.textContent = description;
+                copy.append(name, hint);
+                const toggle = document.createElement('input');
+                toggle.type = 'checkbox';
+                toggle.id = id + '-enabled';
+                toggle.className = 'gift-effects-setting-switch';
+                toggle.setAttribute('role', 'switch');
+                toggle.setAttribute('aria-label', title);
+                toggle.setAttribute('aria-describedby', hint.id);
+                const applyVisibility = () => {
+                    document.documentElement.classList.toggle(id + '-hidden', !toggle.checked);
+                };
+                const saved = window.desktop.appSettings?.getSettingValueSync?.(key, defaultEnabled);
+                toggle.checked = typeof saved === 'boolean' ? saved : defaultEnabled;
+                applyVisibility();
+                toggle.addEventListener('change', () => {
+                    try {
+                        window.desktop.appSettings.setSettingValueSync(key, toggle.checked);
+                        applyVisibility();
+                    } catch (_) {
+                        toggle.checked = !toggle.checked;
+                        window.showToast?.(`保存${title}设置失败，请重试`);
+                    }
+                });
+                row.append(copy, toggle);
+                card.appendChild(row);
+            }
             window.YayaRendererFeatures.voiceTranscription?.installSettings(card, createSettingsDropdown);
 
             const proxyToggle = document.getElementById('use-yaya-api-proxy');

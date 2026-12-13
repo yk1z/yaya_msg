@@ -1,6 +1,7 @@
 export function createMemberDirectory({
     getMembers, setMembers, loadMemberData, setStatus, onRefreshPrivateMessages, onRefreshSuggestions
 }) {
+    const statusDots = globalThis.window?.desktop?.platform === 'web' ? '...' : '';
     const memberNameMap = new Map();
     const memberIdSet = new Set();
     const memberTeamMap = new Map();
@@ -51,7 +52,7 @@ export function createMemberDirectory({
     const bestNameMapForDisplay = new Map();
 
     async function autoUpdateMemberData() {
-        setStatus("正在更新完整成员列表...");
+        setStatus(`正在更新完整成员列表${statusDots}`);
 
         try {
             let allMembers = [];

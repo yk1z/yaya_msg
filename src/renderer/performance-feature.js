@@ -1,4 +1,5 @@
 (function () {
+    const statusEllipsis = window.desktop?.platform === 'web' ? '…' : '';
     window.YayaRendererFeatures = window.YayaRendererFeatures || {};
 
     window.YayaRendererFeatures.createPerformanceFeature = function createPerformanceFeature(deps) {
@@ -952,7 +953,7 @@
             const refreshButton = document.getElementById('performance-refresh');
             if (refreshButton) {
                 refreshButton.disabled = state.loading;
-                refreshButton.textContent = window.YayaRendererUtils.t(state.loading && state.items.length === 0 ? '加载中…' : '刷新列表');
+                refreshButton.textContent = window.YayaRendererUtils.t(state.loading && state.items.length === 0 ? `加载中${statusEllipsis}` : '刷新列表');
             }
 
             const loadMoreButton = document.getElementById('performance-load-more');
@@ -962,7 +963,7 @@
                     || !state.hasMore
                     || state.items.length === 0;
                 loadMoreButton.disabled = state.loading;
-                loadMoreButton.textContent = window.YayaRendererUtils.t(state.loading ? '加载中…' : '重新加载');
+                loadMoreButton.textContent = window.YayaRendererUtils.t(state.loading ? `加载中${statusEllipsis}` : '重新加载');
             }
 
             const loadSentinel = document.getElementById('performance-load-sentinel');
@@ -970,9 +971,9 @@
                 const visibleCount = state.visibleCount;
                 const countText = visibleCount > 0 ? `已找到 ${visibleCount} 场公演` : '';
                 const loadingText = state.memberLoading
-                    ? `正在加载${state.memberName ? ` ${state.memberName} ` : ''}的公演…`
+                    ? `正在加载${state.memberName ? ` ${state.memberName} ` : ''}的公演${statusEllipsis}`
                     : (state.loading && state.items.length > 0
-                    ? '正在自动加载更多公演…'
+                    ? `正在自动加载更多公演${statusEllipsis}`
                     : '');
                 loadSentinel.textContent = countText && loadingText
                     ? `${countText} · ${loadingText}`
@@ -1157,7 +1158,7 @@
                 state.hasMore = true;
                 state.autoLoadPaused = false;
                 state.renderLimit = PERFORMANCE_INITIAL_RENDER_LIMIT;
-                setPerformanceMessage('正在加载公演', '正在同步最新公演安排…');
+                setPerformanceMessage('正在加载公演', `正在同步最新公演安排${statusEllipsis}`);
             }
             syncPerformanceControls();
 

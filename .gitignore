@@ -27,6 +27,13 @@ dist-next/
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.pfx
+*.p12
+members_id.csv
 data/
 *.db
 *.db-wal

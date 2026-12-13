@@ -1,4 +1,5 @@
 export function createMemberDynamicFeature(deps) {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     const { escapeHtml, escapeJsString, normalize48Url } = window.YayaRendererUtils;
     const {
         getAppToken,
@@ -443,7 +444,7 @@ export function createMemberDynamicFeature(deps) {
             </div>
             ${comments.length
                 ? `<div class="community-comments-list">${html}</div>`
-                : `<div class="community-comments-empty">${state.loading ? '正在读取评论...' : '暂无评论'}</div>`}
+                : `<div class="community-comments-empty">${state.loading ? `正在读取评论${statusDots}` : '暂无评论'}</div>`}
             ${state.hasMore ? `
                 <button class="community-comments-more" onclick="loadMoreMemberDynamicComments('${escapeJsString(postId)}')">
                     ${state.loading ? '加载中' : '查看更多评论'}
@@ -728,9 +729,7 @@ export function createMemberDynamicFeature(deps) {
         if (input) input.value = memberSearchValue;
         if (idInput) idInput.value = memberId || '';
         if (resultBox) resultBox.style.display = 'none';
-        if (memberId && typeof window.syncWebMemberDynamicRoute === 'function') {
-            window.syncWebMemberDynamicRoute(memberId);
-        }
+        return fetchMemberDynamic();
     }
 
     async function openMemberDynamicById(memberId) {
@@ -759,19 +758,11 @@ export function createMemberDynamicFeature(deps) {
         ].some(value => String(value || '') === normalizedMemberId));
         const displayName = String(member?.ownerName || member?.name || '').trim();
         selectMemberDynamicMember(displayName, normalizedMemberId);
-        void fetchMemberDynamic();
         return true;
-    }
-
-    function restoreQueryButton(state) {
-        if (!state.queryButton) return;
-        state.queryButton.disabled = false;
-        state.queryButton.innerText = state.originalText;
     }
 
     function clearDynamicQuery() {
         if (!dynamicQuery) return;
-        restoreQueryButton(dynamicQuery);
         stopDynamicPagination(dynamicQuery);
         dynamicQuery.container.replaceChildren();
         dynamicQuery.container.className = '';
@@ -858,21 +849,15 @@ export function createMemberDynamicFeature(deps) {
         openRevision += 1;
         clearDynamicQuery();
 
-        const queryButton = document.getElementById('btn-member-dynamic-query');
         const state = {
             container, ownerId, token, memberName: getMemberName(),
             accountGeneration: window.getPocketAccountSessionGeneration?.(),
-            queryButton, originalText: queryButton?.innerText || '',
             loading: false, nextTime: 0, cursors: new Set(), postIds: new Set(),
             paginationObserver: null, paginationMarker: null, paginationVisible: false,
             retryDelay: DYNAMIC_RETRY_DELAY_MS, retryTimer: null
         };
         dynamicQuery = state;
-        if (queryButton) {
-            queryButton.disabled = true;
-            queryButton.innerText = window.YayaRendererUtils.t('加载中');
-        }
-        container.innerHTML = '<div class="empty-state">正在读取成员动态...</div>';
+        container.innerHTML = `<div class="empty-state">正在读取成员动态${statusDots}</div>`;
         await loadDynamicPage(state);
     }
 
@@ -912,7 +897,6 @@ export function createMemberDynamicFeature(deps) {
         } finally {
             state.loading = false;
             if (isCurrentDynamicQuery(state)) {
-                restoreQueryButton(state);
                 if (loaded) updateDynamicPagination(state);
             } else if (dynamicQuery === state) {
                 clearDynamicQuery();

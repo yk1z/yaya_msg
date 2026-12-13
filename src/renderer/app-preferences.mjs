@@ -37,6 +37,62 @@ export function writeStoredStringSetting(key, value, legacyKey = key) {
     return normalizedValue;
 }
 
+export function installInlineVideoVolume() {
+    const key = 'yaya_inline_video_volume';
+    const defaultVolume = 0.5;
+    const levels = new WeakMap();
+    let pending;
+    let timer;
+
+    function readVolume() {
+        if (pending !== undefined) return pending;
+        try {
+            const raw = readStoredStringSetting(key).trim();
+            const value = Number(raw);
+            if (raw && value >= 0 && value <= 1) return value;
+        } catch (error) {
+            window.YayaRendererUtils?.reportIgnoredError?.(error, 'video-volume:read');
+        }
+        return defaultVolume;
+    }
+
+    function saveVolume() {
+        clearTimeout(timer);
+        if (pending === undefined) return;
+        try {
+            writeStoredStringSetting(key, pending);
+            pending = undefined;
+        } catch (error) {
+            window.YayaRendererUtils?.reportIgnoredError?.(error, 'video-volume:save');
+        }
+    }
+
+    function isPlayer(video) {
+        return video instanceof HTMLVideoElement && video.controls && video.matches(
+            '.lazy-cover, .followed-room-essence-detail-video, .followed-profile-video-player, ' +
+            '#main-video-player, #view-photos video, #view-room-album video, #view-flip video'
+        );
+    }
+
+    function applyVolume({ target: video }) {
+        if (!isPlayer(video)) return;
+        const value = readVolume();
+        levels.set(video, value);
+        if (video.volume !== value) video.volume = value;
+    }
+
+    document.addEventListener('loadstart', applyVolume, true);
+    document.addEventListener('play', applyVolume, true);
+    document.addEventListener('volumechange', ({ target: video }) => {
+        if (!isPlayer(video) || !levels.has(video) || levels.get(video) === video.volume) return;
+        levels.set(video, video.volume);
+        pending = video.volume;
+        clearTimeout(timer);
+        timer = setTimeout(saveVolume, 180);
+    }, true);
+    window.addEventListener('pagehide', saveVolume);
+}
+
 export function readStoredJsonSetting(key, fallbackValue, legacyKey = key) {
     const settingsApi = getAppSettingsApi();
 

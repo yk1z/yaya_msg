@@ -359,6 +359,12 @@
                 || extension.type
                 || ''
             ).trim().toUpperCase();
+            if (messageType === 'LIVE_ANNOUNCE') {
+                const sourceId = normalizeComparableId(extension.__rawSourceId || extension.sourceId);
+                if (msg.type !== 'custom' || !sourceId || sourceId !== normalizeComparableId(liveId)) return null;
+                if (typeof extension.text !== 'string') return null;
+                return { kind: 'announcement', messageType, text: extension.text.trim(), time: Number(msg.time) || 0 };
+            }
             const user = getMessageUser(msg, extension);
             if (window.desktop?.platform && window.desktop.platform !== 'web' && messageType.startsWith('BARRAGE_NOTIFY')) {
                 const welcome = parseWelcomeRichText(getBarrageText(extension, msg), extension);
@@ -405,6 +411,7 @@
             }
 
             if (messageType === 'CLOSELIVE') {
+                if (msg.type === 'text') return null;
                 return {
                     kind: 'system',
                     messageType,
@@ -982,6 +989,10 @@
             if (clearUi) {
                 clearDanmuOverlay();
                 clearConnectionStatus();
+            } else {
+                clearGiftVisuals();
+                closeDanmakuComposer();
+                setConnectionStatus('ended');
             }
         }
 
@@ -1024,6 +1035,7 @@
             setConnectionStatus('connecting', '实时弹幕连接中');
 
             let destroyed = false;
+            let liveEnded = false;
             let chatConnected = false;
             const locallyRenderedMessageIds = new Set();
             const remotelyRenderedMessageIds = new Set();
@@ -1091,18 +1103,29 @@
             };
             const handleMessage = (_event, payload = {}) => {
                 if (destroyed || sessionId !== sessionSequence || payload.connectionId !== connectionId) return;
+                if (payload.liveId && normalizeComparableId(payload.liveId) !== normalizeComparableId(liveId)) return;
                 const messages = Array.isArray(payload.messages) ? payload.messages : [];
-                messages.forEach(message => {
+                for (const message of messages) {
                     const messageId = getMessageId(message);
                     if (messageId && locallyRenderedMessageIds.has(messageId)) {
                         locallyRenderedMessageIds.delete(messageId);
-                        return;
+                        continue;
                     }
                     rememberMessageId(remotelyRenderedMessageIds, messageId);
                     const item = normalizeChatroomMessage(message, liveId);
                     queueChatMessageDiagnostic(message, item, liveId);
-                    if (item) drawLiveDanmu(item, player);
-                });
+                    if (!item) continue;
+                    if (item.kind === 'announcement') {
+                        options.onLiveAnnouncement?.(item.text, item.time);
+                        continue;
+                    }
+                    drawLiveDanmu(item, player);
+                    if (item.kind === 'system' && item.messageType === 'CLOSELIVE' && typeof options.onLiveEnded === 'function') {
+                        liveEnded = true;
+                        options.onLiveEnded();
+                        break;
+                    }
+                }
             };
             const removeStatusListener = ipcRenderer.on('live-danmaku-status', handleStatus);
             const removeMessageListener = ipcRenderer.on('live-danmaku-message', handleMessage);
@@ -1120,7 +1143,7 @@
                     if (typeof removeMessageListener === 'function') removeMessageListener();
                     if (typeof removeOnlineListener === 'function') removeOnlineListener();
                     setLiveOnlineCount(null);
-                    void ipcRenderer.invoke('disconnect-live-danmaku', { connectionId }).catch(reportIgnoredError);
+                    void ipcRenderer.invoke('disconnect-live-danmaku', { connectionId, liveEnded }).catch(reportIgnoredError);
                 },
                 disconnect() {
                     this.destroy();

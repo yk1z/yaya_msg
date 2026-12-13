@@ -81,3 +81,4 @@ window.writeStoredStringSetting = appPreferences.writeStoredStringSetting;
 window.readStoredJsonSetting = appPreferences.readStoredJsonSetting;
 window.writeStoredJsonSetting = appPreferences.writeStoredJsonSetting;
 window.removeStoredSetting = appPreferences.removeStoredSetting;
+appPreferences.installInlineVideoVolume();

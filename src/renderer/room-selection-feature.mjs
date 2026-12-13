@@ -103,15 +103,8 @@ export function createRoomSelectionFeature({
     }
 
     function updateRoomAlbumRoomTypeUi() {
-        const channelInput = document.getElementById('room-album-channel-id');
-        const channelLabel = document.getElementById('room-album-channel-label');
-        const toggleBtn = document.getElementById('btn-toggle-room-album-room-type');
-        if (!channelInput || !channelLabel || !toggleBtn) return;
-
-        const roomTypeText = isRoomAlbumSmallRoomMode ? '小房间' : '大房间';
-        channelLabel.textContent = `${roomTypeText} Channel ID`;
-        channelInput.placeholder = `${roomTypeText} Channel ID`;
-        toggleBtn.textContent = roomTypeText;
+        const button = document.getElementById('btn-toggle-room-album-room-type');
+        if (button) button.textContent = isRoomAlbumSmallRoomMode ? '小房间' : '大房间';
     }
 
     function applyRoomAlbumChannelValue() {
@@ -127,6 +120,8 @@ export function createRoomSelectionFeature({
         isRoomAlbumSmallRoomMode = !isRoomAlbumSmallRoomMode;
         updateRoomAlbumRoomTypeUi();
         applyRoomAlbumChannelValue();
+        const channel = document.getElementById('room-album-channel-id');
+        if (channel?.dataset.bigChannelId || channel?.dataset.smallChannelId) fetchRoomAlbum(false);
     }
 
     function openRoomAlbumForRoom(name, bigChannelId, smallChannelId = '', roomType = 'big') {
@@ -141,10 +136,8 @@ export function createRoomSelectionFeature({
 
         isRoomAlbumSmallRoomMode = openSmallRoom;
         switchView('room-album');
-        selectRoomAlbumMember(name, normalizedBigChannelId, normalizedSmallChannelId);
         updateRoomAlbumRoomTypeUi();
-        applyRoomAlbumChannelValue();
-        setTimeout(() => fetchRoomAlbum(false), 0);
+        selectRoomAlbumMember(name, normalizedBigChannelId, normalizedSmallChannelId);
     }
 
     async function openRoomAlbumByChannelId(channelId) {
@@ -170,10 +163,8 @@ export function createRoomSelectionFeature({
             && smallChannelId
             && smallChannelId === normalizedChannelId
         );
-        selectRoomAlbumMember(member?.ownerName || '', bigChannelId, smallChannelId);
         updateRoomAlbumRoomTypeUi();
-        applyRoomAlbumChannelValue();
-        setTimeout(() => fetchRoomAlbum(false), 0);
+        selectRoomAlbumMember(member?.ownerName || '', bigChannelId, smallChannelId);
         return true;
     }
 

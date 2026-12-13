@@ -35,8 +35,8 @@
     async function authorize(state, credentials = {}) {
         if (session !== state || state.busy || !state.context.isCurrent()) return;
         state.busy = true; render();
-        message(state.provider === 'sigua' ? '正在登录丝瓜账号…' : '请在授权窗口完成' + names[state.provider] + '登录');
-        el('sigua-login-status').textContent = state.provider === 'sigua' ? '正在登录…' : '';
+        message(state.provider === 'sigua' ? '正在登录丝瓜账号' : '请在授权窗口完成' + names[state.provider] + '登录');
+        el('sigua-login-status').textContent = state.provider === 'sigua' ? '正在登录' : '';
         try {
             const result = await window.ipcRenderer.invoke('pocket-social-login-start', {
                 provider: state.provider, clientProfile: state.context.clientProfile, attemptId: state.attemptId, ...credentials

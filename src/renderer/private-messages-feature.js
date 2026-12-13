@@ -1405,7 +1405,10 @@
                 if (viewEl) viewEl.classList.add('is-detail-open');
                 clearActivePrivateMessageUnread(privateMessageDetailState.targetUserId);
                 filterPrivateMessageList(getCurrentSearchKeyword(), { preserveScroll: true });
-                renderPrivateMessageDetail();
+                stopPrivateMessageBottomFollow();
+                resetPrivateMessagePendingMessages();
+                document.getElementById('private-message-detail-body')?.replaceChildren();
+                setCurrentPlayingAudio?.(null);
                 updatePrivateMessageReplyCounter();
                 resetPrivateMessageFlipPanel();
                 setPrivateMessageSending(false);
@@ -1729,7 +1732,7 @@
 
             setPrivateMessagesLoading(true, { silent });
             if (!silent) {
-                updatePrivateMessagesStatus(reset ? '正在读取私信列表...' : '正在加载更多...');
+                updatePrivateMessagesStatus(reset ? '正在读取私信列表' : '正在加载更多');
             }
 
             try {
@@ -1778,7 +1781,7 @@
                     loopCount += 1;
                     continueLoading = !!(loadAll && privateMessageListState.hasMore && loopCount < 80);
                     if (!silent && loadAll && continueLoading) {
-                        updatePrivateMessagesStatus(`正在读取全部会话... 已加载 ${merged.length} 个`);
+                        updatePrivateMessagesStatus(`正在读取全部会话，已加载 ${merged.length} 个`);
                     }
                 }
 

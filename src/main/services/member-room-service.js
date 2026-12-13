@@ -159,6 +159,7 @@ async function connectMemberRoom(sender, payload = {}) {
     });
 
     connections.set(sender.id, {
+        sender,
         connectionId,
         serverId,
         channelId,
@@ -195,6 +196,71 @@ async function connectMemberRoom(sender, payload = {}) {
     }
 }
 
+function scheduleUserId(account) {
+    const info = account?.userInfo;
+    return account?.success ? String(info?.baseUserInfo?.userId || info?.userId || info?.id || '') : '';
+}
+
+async function identifyScheduleAccount(token) {
+    const result = await pocketService.invoke('login-check-token', { token, pa: generatePa(), allowCache: true });
+    return scheduleUserId(result);
+}
+
+async function getScheduleFollowedIds(token) {
+    const response = await pocketService.invoke('fetch-friends-ids', { token, pa: generatePa() });
+    if (response?.status !== 200 || response.success === false || !Array.isArray(response.content?.data)) {
+        throw new Error('未能确认关注状态，请稍后再试');
+    }
+    return new Set(response.content.data.map(String));
+}
+
+function forwardScheduledMessage(message, token) {
+    for (const room of connections.values()) {
+        if (room.pocketToken !== token || room.account !== message.fromAccount
+            || room.serverId !== message.serverId || room.channelId !== message.channelId) continue;
+        try {
+            sendToRenderer(room.sender, 'member-room-message', room.connectionId, { message, scheduled: true });
+        } catch {
+            console.warn('[成员房间] 定时消息已发送，但未能更新窗口');
+        }
+    }
+}
+
+async function sendScheduledRoomMessage(task, token, uid, isCurrent) {
+    const check = () => {
+        if (!isCurrent() || settingsService.getToken() !== token) throw new Error('任务已失效');
+    };
+    check();
+    const serverId = normalizeId(task.serverId, '服务器 ID');
+    const channelId = normalizeId(task.channelId, '频道 ID');
+    const auth = { token, pa: generatePa() };
+    const [credentials, account, access] = await Promise.all([
+        pocketService.invoke('get-nim-login-info', auth),
+        pocketService.invoke('login-check-token', { ...auth, allowCache: true }),
+        task.roomType === 'small' ? pocketService.invoke('fetch-room-reading-access', { ...auth, channelId }) : null
+    ]);
+    check();
+    if (!credentials?.success || scheduleUserId(account) !== uid) throw new Error('账号验证失败');
+    if (task.roomType === 'small' && (!access?.success || access.sendText === false
+        || (access.access !== 'allowed' && access.sendText !== true))) throw new Error('无法确认发言权限');
+    const accountId = String(credentials.account || credentials.accid || '');
+    const client = createSharedMemberRoomClient({
+        appKey: MEMBER_ROOM_APP_KEY, account: accountId, token: credentials.token, serverId, channelId,
+        ...(access?.sendText === true ? { allowTextOnly: true, authorizeText: async () => check() } : {})
+    });
+    try {
+        await client.connect();
+        check();
+        const receipt = await deliverRoomMessage({
+            serverId, channelId, userInfo: account.userInfo, account: accountId, client, lastSentAt: 0
+        }, { text: task.text });
+        if (receipt.success && isCurrent()) forwardScheduledMessage(receipt.message, token);
+        return receipt;
+    } finally {
+        client.destroy();
+    }
+}
+
 async function sendMemberRoomMessage(senderId, payload = {}) {
     const connectionId = normalizeConnectionId(payload.connectionId);
     const current = connections.get(senderId);
@@ -207,6 +273,11 @@ async function sendMemberRoomMessage(senderId, payload = {}) {
     if (serverId !== current.serverId || channelId !== current.channelId) {
         throw new Error('成员房间发送目标已变化，请重新连接');
     }
+    return deliverRoomMessage(current, payload);
+}
+
+async function deliverRoomMessage(current, payload) {
+    const { serverId, channelId } = current;
     const now = Date.now();
     if (now - current.lastSentAt < SEND_INTERVAL_MS) throw new Error('发送太快，请稍后再试');
     const buildOptions = payload.reply ? buildReplyOptions : buildSendOptions;
@@ -284,6 +355,9 @@ function closeAllMemberRoomConnections() {
 
 module.exports = {
     observeRoomInfo,
+    identifyScheduleAccount,
+    getScheduleFollowedIds,
+    sendScheduledRoomMessage,
     closeAllMemberRoomConnections,
     connectMemberRoom,
     deleteMemberRoomMessage,

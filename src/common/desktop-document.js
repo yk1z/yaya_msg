@@ -36,6 +36,8 @@ function renderDesktopDocument(sharedDocument, home, navigation, version = requi
         .replace('<body class="topbar-page-title-enabled">', '<body class="topbar-page-title-enabled desktop-workspace">')
         .replace('<aside class="sidebar app-sidebar-disabled home-hidden">', '<aside class="sidebar desktop-message-sidebar">')
         .replace(/(data-group-filter="([A-Z]{3})" onclick="setOfficialSiteMusicGroupFilter\('\2'\)">)\2(?:48)(?=<\/button>)/g, '$1$2')
+        .replace(/(>\s*(?:软件正在|正在|准备扫描|等待)[^<>\r\n]*?)(?:\.{3}|…)(?=\s*<\/)/g, '$1')
+        .replace(/(placeholder="(?:搜索内容|输入成员名字或拼音首字母搜索|在这里写下你想对成员说的话))\.{3}"/g, '$1"')
         .replace(allFilter, '')
         .replace('<div class="filter-group" id="filterGroup">', '<div class="filter-group" id="filterGroup">\n                    ' + allFilter + '\n                    ' + favoritesFilter)
         .replace(liveFilter, liveFilter + '\n                    <div class="filter-chip" onclick="setFilter(\'gift\')" id="filter-gift">礼物</div>')

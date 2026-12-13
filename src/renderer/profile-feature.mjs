@@ -1,4 +1,5 @@
 export function createProfileFeature(deps) {
+    const statusDots = window.desktop?.platform === 'web' ? '...' : '';
     const {
         getAppToken,
         getMemberData,
@@ -19,7 +20,7 @@ export function createProfileFeature(deps) {
     const cancelProfileLoad = () => {
         profileRequestRevision += 1;
         if (activeProfileRequest) {
-            activeProfileRequest.container.innerHTML = '<div class="empty-state">请选择成员并查询档案</div>';
+            activeProfileRequest.container.innerHTML = '<div class="empty-state">请选择成员查看档案</div>';
             activeProfileRequest = null;
         }
         return profileRequestRevision;
@@ -85,7 +86,6 @@ export function createProfileFeature(deps) {
     }
 
     function selectProfileMember(name, userId) {
-        cancelProfileLoad();
         profileOpenRevision += 1;
         const inputEl = document.getElementById('profile-member-input');
         const idEl = document.getElementById('profile-member-id');
@@ -94,9 +94,7 @@ export function createProfileFeature(deps) {
         if (inputEl) inputEl.value = name || '';
         if (idEl) idEl.value = userId || '';
         if (resultBox) resultBox.style.display = 'none';
-        if (userId && typeof window.syncWebProfileRoute === 'function') {
-            window.syncWebProfileRoute(userId);
-        }
+        return loadStarProfile();
     }
 
     async function openProfileById(memberId) {
@@ -127,10 +125,6 @@ export function createProfileFeature(deps) {
             item?.memberId
         ].some(value => String(value || '') === normalizedMemberId));
         selectProfileMember(member?.ownerName || member?.name || '', normalizedMemberId);
-        const selectedRevision = profileOpenRevision;
-        setTimeout(() => {
-            if (selectedRevision === profileOpenRevision && isCurrent()) loadStarProfile();
-        }, 0);
         return true;
     }
 
@@ -160,7 +154,7 @@ export function createProfileFeature(deps) {
             window.syncWebProfileRoute(memberId);
         }
 
-        container.innerHTML = '<div class="empty-state">正在读取完整档案...</div>';
+        container.innerHTML = `<div class="empty-state">正在读取完整档案${statusDots}</div>`;
         activeProfileRequest = { revision, container };
 
         try {

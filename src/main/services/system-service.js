@@ -687,7 +687,7 @@ function scheduleImageThumbnailCleanup(cacheDir) {
     });
 }
 
-async function createCachedImageThumbnail({ url, width } = {}) {
+async function createCachedImageThumbnail({ url, width, previewUrl, cacheOnly, immediate } = {}) {
     const remoteUrl = String(url || '').trim();
     const targetWidth = normalizeThumbnailWidth(width);
 
@@ -699,51 +699,88 @@ async function createCachedImageThumbnail({ url, width } = {}) {
     const cached = readCachedThumbnail(filePath);
     if (cached) return cached;
 
-    const cacheKey = `${targetWidth}:${remoteUrl}`;
+    if (previewUrl && targetWidth < 520) {
+        const previous = readCachedThumbnail(getImageThumbnailCachePath(remoteUrl, 520).filePath);
+        if (previous) return previous;
+    }
+
+    if (cacheOnly) return { success: false, cached: false };
+
+    const cacheKey = `${immediate ? 'bytes' : 'file'}:${targetWidth}:${remoteUrl}`;
     if (imageThumbInflight.has(cacheKey)) {
         return imageThumbInflight.get(cacheKey);
     }
 
+    let backgroundWrite;
     const promise = (async () => {
-        await fs.promises.mkdir(cacheDir, { recursive: true });
-
-        const response = await axios.get(remoteUrl, {
-            responseType: 'arraybuffer',
-            timeout: 20000,
-            maxContentLength: 30 * 1024 * 1024,
-            headers: {
-                Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-                Referer: 'https://h5.48.cn/',
-                'User-Agent': 'Mozilla/5.0'
+        async function downloadImage(source, timeout) {
+            const response = await axios.get(source, {
+                responseType: 'arraybuffer',
+                timeout,
+                signal: previewUrl ? AbortSignal.timeout(timeout) : undefined,
+                maxContentLength: 30 * 1024 * 1024,
+                headers: {
+                    Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+                    Referer: 'https://h5.48.cn/',
+                    'User-Agent': 'Mozilla/5.0'
+                }
+            });
+            const body = Buffer.isBuffer(response.data) ? response.data : Buffer.from(response.data || []);
+            const image = nativeImage.createFromBuffer(body);
+            if (image.isEmpty()) {
+                if (previewUrl && source === remoteUrl && body.length) {
+                    const type = normalizeImageContentType(response.headers?.['content-type']);
+                    return { dataUrl: `data:${type};base64,${body.toString('base64')}` };
+                }
+                throw new Error('图片解码失败');
             }
-        });
-
-        const image = nativeImage.createFromBuffer(Buffer.from(response.data || []));
-        if (image.isEmpty()) {
-            return { success: false, msg: '图片解码失败' };
+            if (immediate && body.length > 128 && body.length <= 256 * 1024
+                && body[0] === 0xff && body[1] === 0xd8 && image.getSize().width <= targetWidth) {
+                return { jpeg: body };
+            }
+            return image;
         }
 
-        const size = image.getSize();
-        const resizeWidth = Math.min(targetWidth, size.width || targetWidth);
-        const resized = image.resize({ width: resizeWidth, quality: 'good' });
-        const bytes = resized.toJPEG(78);
+        const prefix = remoteUrl.split('#')[0];
+        const expected = prefix + (prefix.includes('?') ? '&' : '?') + 'imageView&thumbnail=' + targetWidth + 'x0';
+        const image = previewUrl === expected
+            ? await downloadImage(previewUrl, 2000).catch(() => downloadImage(remoteUrl, 8000))
+            : await downloadImage(remoteUrl, previewUrl ? 8000 : 20000);
+
+        if (image.dataUrl) return { success: true, url: image.dataUrl };
+        let bytes = image.jpeg;
+        if (!bytes) {
+            const size = image.getSize();
+            const resizeWidth = Math.min(targetWidth, size.width || targetWidth);
+            const resized = resizeWidth === size.width ? image : image.resize({ width: resizeWidth, quality: 'good' });
+            bytes = resized.toJPEG(78);
+        }
         if (!bytes || bytes.length <= 128) {
             return { success: false, msg: '缩略图生成失败' };
         }
 
-        const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-        try {
-            await fs.promises.writeFile(tempPath, bytes);
-            await fs.promises.rename(tempPath, filePath);
-        } catch (error) {
-            await fs.promises.unlink(tempPath).catch(() => {});
-            if (!fs.existsSync(filePath)) {
-                throw error;
+        async function storeThumbnail() {
+            await fs.promises.mkdir(cacheDir, { recursive: true });
+            const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+            try {
+                await fs.promises.writeFile(tempPath, bytes);
+                await fs.promises.rename(tempPath, filePath);
+            } catch (error) {
+                await fs.promises.unlink(tempPath).catch(() => {});
+                if (!fs.existsSync(filePath)) {
+                    throw error;
+                }
             }
+
+            scheduleImageThumbnailCleanup(cacheDir);
         }
 
-        scheduleImageThumbnailCleanup(cacheDir);
+        if (immediate) {
+            backgroundWrite = storeThumbnail().catch(error => reportIgnoredError(error, 'weibo:cache-write'));
+            return { success: true, cached: false, bytes };
+        }
 
+        await storeThumbnail();
         return {
             success: true,
             cached: false,
@@ -753,7 +790,8 @@ async function createCachedImageThumbnail({ url, width } = {}) {
         success: false,
         msg: error.message || '缩略图缓存失败'
     })).finally(() => {
-        imageThumbInflight.delete(cacheKey);
+        if (backgroundWrite) backgroundWrite.then(() => imageThumbInflight.delete(cacheKey));
+        else imageThumbInflight.delete(cacheKey);
     });
 
     imageThumbInflight.set(cacheKey, promise);

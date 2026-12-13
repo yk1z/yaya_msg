@@ -192,7 +192,7 @@
                        style="cursor: pointer; text-align: left; padding-right: 25px; height: 28px; font-size: 12px;">
                 
                 <div style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-sub); font-size: 10px;">
-                    ▼
+                    <span class="ui-glyph ui-glyph-down" aria-hidden="true"></span>
                 </div>
                 
                 <div id="flip-year-dropdown" class="suggestion-box" style="display: none; top: 32px; width: 100%;">

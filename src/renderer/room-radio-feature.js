@@ -1818,7 +1818,7 @@
                 && (typeof options.isCurrent !== 'function' || options.isCurrent());
 
             if (container) {
-                container.innerHTML = '<div class="empty-state">正在连接电台并启动音频引擎...</div>';
+                container.innerHTML = '<div class="empty-state">正在连接电台并启动音频引擎</div>';
             }
 
             try {
@@ -1865,7 +1865,7 @@
                 serverId = '0'
             } = options;
             activeRoomRadioMemberName = String(memberName || '').trim() || '未知成员';
-            container.innerHTML = '<div class="empty-state">正在解析音频流，请稍候...</div>';
+            container.innerHTML = '<div class="empty-state">正在解析音频流，请稍候</div>';
             activeRoomRadioContainer = container;
 
             try {
@@ -1903,12 +1903,12 @@
                     : '<button class="btn btn-secondary" onclick="toggleRoomRadioRecord()" id="btn-radio-record" style="width: 100px;">开始录制</button>';
                 const mediaElement = '<audio id="hidden-radio-audio" style="display: none;" crossorigin="anonymous"></audio>';
                 container.innerHTML = headless ? `
-                    <div id="radio-status-text">正在缓冲音频数据...</div>
+                    <div id="radio-status-text">正在缓冲音频数据</div>
                     <audio id="hidden-radio-audio" style="display:none" crossorigin="anonymous"></audio>
                 ` : `
             <div style="background: var(--input-bg); border: 1px solid var(--border); border-radius: 12px; padding: 28px 20px; text-align: center; box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-top: 10px;">
                 <h3 style="margin: 0 0 10px 0; color: var(--primary);">${memberName} 的房间电台</h3>
-                <div style="font-size: 13px; color: var(--text-sub); margin-bottom: 20px;" id="radio-status-text">正在缓冲音频数据...</div>
+                <div style="font-size: 13px; color: var(--text-sub); margin-bottom: 20px;" id="radio-status-text">正在缓冲音频数据</div>
                 
                 <div style="display: flex; justify-content: center; gap: 15px; align-items: center;">
                     ${recordButton}
@@ -1957,7 +1957,7 @@
                     button.style.cssText = 'height:30px;margin-left:10px;padding:0 12px;';
                     button.addEventListener('click', () => {
                         startupRetryCount = 0;
-                        statusEl.textContent = window.YayaRendererUtils.t('正在继续缓冲音频...');
+                        statusEl.textContent = window.YayaRendererUtils.t('正在继续缓冲音频');
                         requestPlayback();
                         scheduleStartupRecovery();
                     });
@@ -2006,7 +2006,7 @@
 
                         startupRetryCount += 1;
                         const statusEl = activeRoomRadioContainer?.querySelector('#radio-status-text');
-                        if (statusEl) statusEl.textContent = window.YayaRendererUtils.t(`音频流正在缓冲 ${startupRetryCount}/3...`);
+                        if (statusEl) statusEl.textContent = window.YayaRendererUtils.t(`音频流正在缓冲 ${startupRetryCount}/3`);
                         try {
                             requestPlayback();
                         } catch (error) {

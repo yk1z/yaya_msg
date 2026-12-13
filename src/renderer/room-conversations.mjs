@@ -1,3 +1,4 @@
+import { installRoomSchedule } from './room-schedule.mjs';
 import { getPinyinInitials, memberSortLogic } from './member-directory.mjs';
 
 export function installRoomConversations({
@@ -17,6 +18,8 @@ export function installRoomConversations({
         createCustomAudioPlayer, createCustomVideoPlayer,
         playArchiveFromMessage, playLiveStream, setMediaReturnView, showConfirm
     });
+    installRoomSchedule({ ipcRenderer, getCurrentUserId, getMemberData, showToast,
+        getRoom: chat.getActiveFollowedRoomWindowContext });
     const archiveFlipUsers = factories.createArchiveFlipUserFeature({
         ipcRenderer,
         getToken: getAppToken,

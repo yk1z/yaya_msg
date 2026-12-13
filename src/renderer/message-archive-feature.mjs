@@ -17,6 +17,7 @@ export function createMessageArchive({
     observeArchiveFlipUsers, decorateArchiveFlipUser, matchReplayByTime, playLiveOrArchiveFromMessage, openImageModal,
     confirmAction, getPocketGiftData, pauseActiveAudio
 }) {
+    const statusDots = isWebRuntime ? '...' : '';
     const outputList = document.getElementById('outputList');
     const statusMsg = document.getElementById('statusMsg');
     const scrollContainer = document.getElementById('view-messages');
@@ -220,7 +221,7 @@ export function createMessageArchive({
         const queryToken = append ? webMessageQueryToken : ++webMessageQueryToken;
         pagedMessageLoadingMore = true;
         if (!append) {
-            statusMsg.textContent = window.YayaRendererUtils.t('正在检索消息...');
+            statusMsg.textContent = window.YayaRendererUtils.t(`正在检索消息${statusDots}`);
         }
 
         try {
@@ -303,7 +304,7 @@ export function createMessageArchive({
         const store = getActiveMessageStore();
         const environmentName = isWebRuntime ? '浏览器' : '本地';
         setMessageIndexLoadingState(true, '正在读取消息', `正在准备${environmentName}消息索引`);
-        statusMsg.textContent = window.YayaRendererUtils.t(`正在读取${environmentName}消息索引...`);
+        statusMsg.textContent = window.YayaRendererUtils.t(`正在读取${environmentName}消息索引${statusDots}`);
 
         if (!store || typeof store.getSummary !== 'function' || typeof store.queryPage !== 'function') {
             allPosts = [];
@@ -1771,7 +1772,7 @@ export function createMessageArchive({
 
         const queryToken = ++webMessageQueryToken;
         pagedMessageLoadingMore = true;
-        statusMsg.textContent = window.YayaRendererUtils.t('正在定位上下文...');
+        statusMsg.textContent = window.YayaRendererUtils.t(`正在定位上下文${statusDots}`);
         try {
             const result = await desktopMessageStore.getContext({
                 scope: 'all', indexId: post.indexId, key: post.exportKey, sourcePath: post.sourcePath,
@@ -1977,7 +1978,7 @@ export function createMessageArchive({
     async function openMessageContext(targetPost, fromFavorites = false) {
         if (!targetPost) return;
         const request = ++messageContextRequest;
-        contextListContainer.textContent = window.YayaRendererUtils.t('正在读取上下文...');
+        contextListContainer.textContent = window.YayaRendererUtils.t(`正在读取上下文${statusDots}`);
         document.querySelector('#contextModal .modal-title').innerText = window.YayaRendererUtils.t(`上下文: ${targetPost.groupName}`);
         contextModal.style.display = 'flex';
         let contextPosts;

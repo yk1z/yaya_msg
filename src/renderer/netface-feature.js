@@ -179,7 +179,7 @@
         const trigger = wrapper.querySelector('.netface-dropdown-trigger');
         const list = wrapper.querySelector('.suggestion-box');
         trigger.disabled = select.disabled;
-        trigger.innerHTML = `<span>${esc(select.selectedOptions[0]?.textContent || '请选择')}</span><span class="netface-dropdown-arrow" aria-hidden="true">▼</span>`;
+        trigger.innerHTML = `<span>${esc(select.selectedOptions[0]?.textContent || '请选择')}</span><span class="netface-dropdown-arrow" aria-hidden="true"><span class="ui-glyph ui-glyph-down" aria-hidden="true"></span></span>`;
         list.replaceChildren();
         for (const option of select.options) {
             const button = document.createElement('button'); button.type = 'button'; button.className = 'suggestion-item';
@@ -208,7 +208,7 @@
         view.dataset.initialized = 'true';
         view.innerHTML = `<div class="netface-page">
             <section id="netface-overview" class="netface-overview">
-            <div class="netface-heading"><h2 id="netface-activity">正在加载活动…</h2>
+            <div class="netface-heading"><h2 id="netface-activity">正在加载活动</h2>
                 <div class="netface-summary-actions"><button class="btn btn-secondary" id="netface-choose-activity">选择活动</button><button class="btn btn-secondary" id="netface-refresh">刷新</button></div></div>
             <div class="netface-summary"><div class="netface-balance-block"><span class="netface-label">我的握手资格</span><div><strong id="netface-balance">—</strong><span>次</span></div></div>
                 <div class="netface-summary-actions"><button class="btn btn-secondary" id="netface-redeem">兑换资格</button><button class="btn btn-secondary" id="netface-history">兑换记录</button><button class="btn btn-primary" id="netface-device">设备检查</button></div></div>
@@ -438,7 +438,7 @@
         closeModal();
         const el = document.createElement('div');
         el.id = 'netface-modal'; el.className = 'modal-overlay netface-modal'; el.style.display = 'flex';
-        el.innerHTML = `<div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="netface-modal-title"><div class="modal-header"><span id="netface-modal-title" class="modal-title">${esc(title)}</span><button type="button" class="modal-close close-btn" aria-label="关闭">×</button></div><div class="modal-body">${body}</div></div>`;
+        el.innerHTML = `<div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="netface-modal-title"><div class="modal-header"><span id="netface-modal-title" class="modal-title">${esc(title)}</span><button type="button" class="modal-close close-btn" aria-label="关闭"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button></div><div class="modal-body">${body}</div></div>`;
         document.body.appendChild(el);
         el.querySelector('.modal-close').onclick = closeModal;
         el.querySelector('input,button')?.focus();
@@ -517,8 +517,8 @@
         el.hidden = !automaticReservations.size && !automaticReservationResults.size;
         const tasks = Array.from(automaticReservations.values(), job => {
             const status = job.submitting
-                ? `正在提交 ${job.name} 的自动预约…`
-                : job.uncertain ? `正在核对 ${job.name} 的自动预约结果…`
+                ? `正在提交 ${job.name} 的自动预约`
+                : job.uncertain ? `正在核对 ${job.name} 的自动预约结果`
                 : job.waitingToOpen ? `${job.name} · 等待服务端开放 · ${job.count} 次资格`
                 : `${job.name} · ${reservationTime(job.opensAt)} 开放 · ${job.count} 次资格`;
             const cancel = job.submitting ? '' : `<button type="button" class="btn btn-secondary" data-cancel-auto-reservation="${esc(job.key)}" aria-label="取消 ${esc(job.name)} 的自动预约">取消自动预约</button>`;
@@ -708,9 +708,9 @@
             <div><strong>${esc(name)}</strong><span class="netface-reservation-schedule">${esc(item.startTime || '时间待公布')}</span></div>
             </div><div class="netface-reservation-count-row"><div><label for="netface-count">使用资格次数</label><span class="netface-reservation-limit">可用 ${state.balance} 次 · 本场最多 ${max} 次</span></div>
             <div class="netface-reservation-stepper" role="group" aria-label="选择资格次数">
-                <button type="button" class="netface-stepper-button" id="netface-count-minus" aria-label="减少一次资格">−</button>
+                <button type="button" class="netface-stepper-button" id="netface-count-minus" aria-label="减少一次资格"><span class="ui-glyph ui-glyph-minus" aria-hidden="true"></span></button>
                 <input id="netface-count" class="input-control" aria-label="使用资格次数" type="number" min="1" max="${max}" step="1" value="1">
-                <button type="button" class="netface-stepper-button" id="netface-count-plus" aria-label="增加一次资格">+</button>
+                <button type="button" class="netface-stepper-button" id="netface-count-plus" aria-label="增加一次资格"><span class="ui-glyph ui-glyph-plus" aria-hidden="true"></span></button>
             </div></div><div class="netface-reservation-summary"><span>本次互动</span><strong id="netface-reservation-time" role="status" aria-live="polite"></strong></div>
             ${automatic ? `<p class="netface-footnote">预约开放 ${esc(reservationTime(opensAt))}。请保持桌面端运行，到时将按所选次数使用资格并提交一次预约。</p>` : ''}
             <button class="btn btn-primary btn-full" id="netface-confirm">${automatic ? '确认自动预约' : '确认预约'}</button>`);
@@ -779,7 +779,7 @@
         }
         leave(watchedReservations.size > 0); state.ticketId = id; state.info = {}; state.events = []; state.balance = null; state.stale = true; state.loaded = false; state.status = ''; state.group = '0';
         $('netface-balance').textContent = '—';
-        $('netface-activity').textContent = state.tickets.find(ticket => String(ticket.ticketId) === id)?.ticketName || '正在加载活动…';
+        $('netface-activity').textContent = state.tickets.find(ticket => String(ticket.ticketId) === id)?.ticketName || '正在加载活动';
         if (clearFilters) {
             state.search = '';
             $('netface-search').value = '';
@@ -813,7 +813,7 @@
         }
         const session = historySession;
         if (!session || session.loading || !session.hasMore) return;
-        session.loading = true; session.status.textContent = '正在加载…';
+        session.loading = true; session.status.textContent = '正在加载';
         const cursor = session.next;
         const isCurrent = () => historySession === session && $('netface-modal') === session.el && current(session.generation, session.token);
         let loaded = false;
@@ -864,14 +864,14 @@
         modal('检查麦克风 / 摄像头', `<section class="netface-device-section" aria-labelledby="netface-mic-heading">
                 <h3 id="netface-mic-heading">麦克风测试</h3>
                 <select id="netface-mic-select" class="input-control" aria-label="选择麦克风"><option value="">系统默认</option></select>
-                <p id="netface-mic-device" class="netface-device-name">正在检测麦克风…</p>
+                <p id="netface-mic-device" class="netface-device-name">正在检测麦克风</p>
                 <div class="netface-mic-test-row"><button type="button" id="netface-mic-test" aria-pressed="false" disabled>开始试麦</button><canvas id="netface-mic-wave" width="720" height="76" role="img" aria-label="麦克风实时音量指示条"></canvas></div>
                 <p id="netface-mic-status" class="netface-device-hint" role="status">点击开始试麦后，对着麦克风说话。</p>
             </section>
             <section class="netface-device-section" aria-labelledby="netface-camera-heading">
                 <h3 id="netface-camera-heading">摄像头测试</h3>
                 <select id="netface-camera-select" class="input-control" aria-label="选择摄像头"><option value="">系统默认</option></select>
-                <p id="netface-camera-device" class="netface-device-name">正在检测摄像头…</p>
+                <p id="netface-camera-device" class="netface-device-name">正在检测摄像头</p>
                 <canvas id="netface-device-video" width="640" height="480" aria-label="摄像头预览"></canvas>
             </section>
             <p id="netface-device-result" role="status"></p><button type="button" class="btn btn-secondary" id="netface-device-retry" hidden>重新检查</button>`);
@@ -932,7 +932,7 @@
                 const cameraAvailable = Boolean(resolved.video || inventory.video.length);
                 micTest.disabled = !resolved.audio && !inventory.audio.length;
                 micName.textContent = micTest.disabled ? '未找到可用的麦克风' : '';
-                cameraName.textContent = cameraAvailable ? '正在等待摄像头画面…' : '未找到可用的摄像头';
+                cameraName.textContent = cameraAvailable ? '正在等待摄像头画面' : '未找到可用的摄像头';
                 engine.enableCamera(cameraAvailable);
                 if (cameraAvailable || resolved.audio || inventory.audio.length) engine.startDevicePreview();
                 deviceSelection = selection;
@@ -1538,7 +1538,7 @@
         state.stale = true; state.loaded = false; state.status = ''; state.busy = false; state.entering = false;
         state.tickets = []; state.ticketsLoaded = false; state.ticketId = '0';
         message('');
-        if ($('netface-activity')) $('netface-activity').textContent = '正在加载活动…';
+        if ($('netface-activity')) $('netface-activity').textContent = '正在加载活动';
         if ($('netface-balance')) $('netface-balance').textContent = '—';
         renderList();
     };

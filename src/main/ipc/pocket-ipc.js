@@ -295,6 +295,23 @@ function registerPocketIpc() {
     handleDesktop(ipcMain, 'pocket-social-login-cancel', (event, payload) => isMainPage(event)
         ? socialLogin.cancel(event.sender, payload?.attemptId) : { success: false });
     app.on('before-quit', socialLogin.closeAll);
+    let schedule;
+    handleDesktop(ipcMain, 'room-schedule', async (event, payload) => {
+        if (!isMainPage(event)) return { error: '请在主窗口设置定时发送' };
+        try {
+            schedule ??= require('../services/room-schedule').desktopRoomSchedule({
+                settings: settingsService, room: memberRoomService, directory: app.getPath('userData'),
+                changed() {
+                    const main = getMainWindow();
+                    if (main && !main.isDestroyed()) main.webContents.send('room-schedule-changed');
+                }
+            });
+            return await schedule.command(payload);
+        } catch (error) {
+            return { error: error?.code || error instanceof SyntaxError ? '无法读写本地任务' : error.message };
+        }
+    });
+    app.on('before-quit', () => schedule?.close());
     const handle = (channel) => {
         handleDesktop(ipcMain, channel, async (event, payload) => {
             const settings = settingsService.readSettings?.() || {};
@@ -303,10 +320,18 @@ function registerPocketIpc() {
             if (channel === 'fetch-room-reading-access') {
                 return memberRoomService.observeRoomInfo(event.sender, requestPayload, action);
             }
+            if (schedule && channel === 'unfollow-member' && Number(requestPayload.toType ?? 1) === 1) {
+                const member = requestPayload.toSourceId ?? requestPayload.sourceId ?? requestPayload.memberId;
+                return schedule.unfollow(requestPayload.token, String(member), action);
+            }
             const result = channel.includes('netface') ? await traceNetfaceRequest(channel, requestPayload, action, {
                 boundary: 'ipc', ticketId: requestPayload?.ticketId, eventId: requestPayload?.eventId, senderId: event.sender?.id,
                 route: 'direct'
             }) : await action();
+            if (schedule && channel === 'fetch-friends-ids' && result?.status === 200 && result.success !== false
+                && Array.isArray(result.content?.data)) {
+                schedule.reconcile(requestPayload.token, new Set(result.content.data.map(String)));
+            }
             return channel === 'fetch-live-one' ? withDesktopLiveRoom(result) : result;
         });
     };
