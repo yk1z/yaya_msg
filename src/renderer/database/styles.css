@@ -45,7 +45,7 @@
             background: transparent !important;
             border: none !important;
             box-shadow: none !important;
-            margin-bottom: 18px;
+            margin-bottom: 10px;
         }
 
         .db-tabs-shell {
@@ -53,12 +53,143 @@
             align-items: center;
             gap: 10px;
             width: 100%;
-            padding: 12px 16px 0;
-            border-radius: 16px;
+            padding: 8px 14px 0;
+            border-radius: 12px;
             background: var(--db-card);
             border: 1px solid var(--db-border);
             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
             backdrop-filter: blur(12px);
+        }
+
+        .db-toolbar {
+            padding: 8px 10px;
+            margin-bottom: 16px;
+            border-radius: 10px;
+            background: var(--db-card);
+            border: 1px solid var(--db-border);
+        }
+
+        .db-search-input {
+            height: 36px;
+            padding: 0 12px 0 34px;
+            border-radius: 8px;
+            font-size: 13.5px;
+            background: var(--db-soft);
+            border: 1px solid var(--db-border);
+            color: var(--db-text);
+            outline: none;
+            box-shadow: none;
+            transition: border-color 0.16s ease, background-color 0.16s ease;
+        }
+
+        .db-search-input::placeholder {
+            color: var(--db-text-sub);
+        }
+
+        .db-search-input:focus {
+            border-color: var(--db-border);
+            box-shadow: none;
+            outline: none;
+        }
+
+        .db-select-trigger {
+            height: 36px;
+            padding: 0 12px;
+            gap: 8px;
+            border-radius: 8px;
+            font-size: 13px;
+            background: var(--db-soft);
+            border: 1px solid var(--db-border);
+            color: var(--db-text);
+            box-shadow: none;
+            outline: none;
+        }
+
+        .db-select-trigger:hover,
+        .db-select-trigger.is-open {
+            background: var(--db-card-strong);
+            border-color: var(--db-border);
+        }
+
+        .db-select-menu {
+            margin-top: 6px;
+            min-width: 116px;
+            padding: 4px;
+            border-radius: 10px;
+            background: var(--db-card-strong);
+            border: 1px solid var(--db-border);
+            box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+        }
+
+        .db-select-option {
+            padding: 6px 10px;
+            gap: 8px;
+            border-radius: 6px;
+            font-size: 13px;
+            line-height: 1.35;
+            color: var(--db-text);
+            cursor: pointer;
+            transition: background-color 0.14s ease, color 0.14s ease;
+        }
+
+        .db-select-option:hover {
+            background: var(--db-soft);
+        }
+
+        .db-select-option.is-selected {
+            background: color-mix(in srgb, var(--db-accent) 16%, transparent);
+            color: var(--db-accent);
+            font-weight: 600;
+        }
+
+        .db-segmented {
+            align-items: center;
+            height: 36px;
+            padding: 3px;
+            gap: 2px;
+            border-radius: 8px;
+            background: var(--db-soft);
+            border: 1px solid var(--db-border);
+        }
+
+        .db-segmented-btn {
+            height: 100%;
+            padding: 0 12px;
+            border-radius: 6px;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--db-text-sub);
+            background: transparent;
+            border: none;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: background-color 0.16s ease, color 0.16s ease;
+        }
+
+        .db-segmented-btn:hover {
+            color: var(--db-text);
+        }
+
+        .db-segmented-btn.is-active {
+            background: var(--db-card-strong);
+            color: var(--db-accent);
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+        }
+
+        .db-segmented-btn.is-active-green {
+            background: var(--db-card-strong);
+            color: #16a34a;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+        }
+
+        .dark .db-segmented-btn.is-active-green {
+            color: #4ade80;
+        }
+
+        .db-period-badge {
+            background: var(--db-soft);
+            border-color: var(--db-border);
+            color: var(--db-text-sub);
         }
 
         .db-app .bg-white,

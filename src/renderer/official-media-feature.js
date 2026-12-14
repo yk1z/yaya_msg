@@ -151,32 +151,18 @@
         }
 
         function getPlayerModeIconSvg(mode) {
-            if (mode === 'loop-one') {
-                return `
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M17 17H7a4 4 0 0 1-4-4" />
-                        <path d="M7 7h10a4 4 0 0 1 4 4" />
-                        <path d="M17 4l3 3-3 3" />
-                        <path d="M7 14l-3 3 3 3" />
-                        <path d="M12 9v6" />
-                        <path d="M10.5 10.5L12 9l1.5 1.5" />
-                    </svg>`;
-            }
             if (mode === 'shuffle') {
                 return `
                     <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M16 3h5v5" />
-                        <path d="M4 20l6.5-6.5" />
-                        <path d="M14 7l2-2h5" />
-                        <path d="M4 4l16 16" />
+                        <path d="M3 18h2c6 0 8-12 14-12h2m-3-3 3 3-3 3" />
+                        <path d="M3 6h2c2 0 3.6 1.3 5 3.1M14 14.9c1.4 1.8 3 3.1 5 3.1h2m-3-3 3 3-3 3" />
                     </svg>`;
             }
             return `
                 <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M4 7h14" />
-                    <path d="M15 4l3 3-3 3" />
-                    <path d="M20 17H6" />
-                    <path d="M9 14l-3 3 3 3" />
+                    <path d="M3 11v-1a4 4 0 0 1 4-4h14m-3-3 3 3-3 3" />
+                    <path d="M21 13v1a4 4 0 0 1-4 4H3m3 3-3-3 3-3" />
+                    ${mode === 'loop-one' ? '<path d="M10.25 10.5 12.5 9v6" />' : ''}
                 </svg>`;
         }
 
@@ -253,7 +239,7 @@
             if (!btn) return;
             btn.innerHTML = getPlayerModeIconSvg(currentAudioProgramPlayMode);
             btn.title = window.YayaRendererUtils.t(`当前模式：${getPlayerModeLabel(currentAudioProgramPlayMode)}`);
-            btn.classList.toggle('active', currentAudioProgramPlayMode !== 'sequence');
+            btn.classList.remove('active');
         }
 
         function updateMusicPlayModeButton() {
@@ -430,7 +416,9 @@
 
         function renderAudioProgramSortHeader(key, label) {
             const isActive = audioProgramSortKey === key;
-            const mark = isActive ? (audioProgramSortDirection === 'asc' ? '↑' : '↓') : '';
+            const mark = isActive
+                ? `<svg class="audio-program-sort-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="${audioProgramSortDirection === 'asc' ? 'M4.5 9.8L8 6.2l3.5 3.6' : 'M4.5 6.2L8 9.8l3.5-3.6'}"/></svg>`
+                : '';
             const nextDirection = isActive
                 ? (audioProgramSortDirection === 'asc' ? '降序' : '升序')
                 : (key === 'date' ? '降序' : '升序');
@@ -1054,15 +1042,17 @@
         }
 
         function getVolumeIconSvg(level) {
-            const waves = level === 'high'
-                ? '<path d="M15 8.5a4.5 4.5 0 0 1 0 7" /><path d="M18 6a8 8 0 0 1 0 12" />'
-                : level === 'low'
-                    ? '<path d="M15 9.5a3.5 3.5 0 0 1 0 5" />'
-                    : '<path d="M15.5 9l5 5" /><path d="M20.5 9l-5 5" />';
+            const paths = {
+                muted: 'M19 10.5l7 7m0-7-7 7',
+                low: 'M19 10.5a5 5 0 0 1 0 7',
+                medium: 'M18.5 8a8 8 0 0 1 0 12',
+                high: 'M17.5 10.5a5 5 0 0 1 0 7M21 7.5a9 9 0 0 1 0 13'
+            };
+            const wavePath = paths[level] || paths.high;
             return `
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M4 10v4h4l5 4V6L8 10H4z" />
-                    ${waves}
+                <svg viewBox="0 0 28 28" aria-hidden="true">
+                    <path d="M3 11a2 2 0 0 1 2-2h2.5l5-3.9a1.3 1.3 0 0 1 2.1 1v15.8a1.3 1.3 0 0 1-2.1 1l-5-3.9H5a2 2 0 0 1-2-2z" />
+                    <path d="${wavePath}" />
                 </svg>
             `;
         }
@@ -1161,8 +1151,19 @@
                     return;
                 }
                 stopAudioProgramProgressAnimation();
-                const tick = () => {
-                    updateAudioProgramProgressVisual(getAudioProgramProgressDisplayTime());
+                let lastUiAt = 0;
+                const tick = (now) => {
+                    if (!document.hidden) {
+                        const displayTime = getAudioProgramProgressDisplayTime();
+                        const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+                        if (progressFill && dur > 0) {
+                            progressFill.style.setProperty('--progress-scale', String(Math.max(0, Math.min(1, displayTime / dur))));
+                        }
+                        if (now - lastUiAt >= 200) {
+                            lastUiAt = now;
+                            updateAudioProgramProgressVisual(displayTime);
+                        }
+                    }
                     if (!audioEl.paused && !audioEl.ended) {
                         audioProgramProgressFrame = requestAnimationFrame(tick);
                     } else {
@@ -1273,14 +1274,12 @@
 
             const updateVolumeUI = (vol) => {
                 if (!volumeIcon || !volumeBar) return;
-                if (vol === 0 || audioEl.muted) {
-                    volumeIcon.innerHTML = getVolumeIconSvg('muted');
-                } else if (vol < 0.5) {
-                    volumeIcon.innerHTML = getVolumeIconSvg('low');
-                } else {
-                    volumeIcon.innerHTML = getVolumeIconSvg('high');
-                }
-                const percent = vol * 100;
+                const level = (vol === 0 || audioEl.muted)
+                    ? 'muted'
+                    : vol < 1 / 3 ? 'low' : vol < 2 / 3 ? 'medium' : 'high';
+                volumeIcon.innerHTML = getVolumeIconSvg(level);
+                const percent = audioEl.muted ? 0 : vol * 100;
+                volumeBar.style.setProperty('--range-fill', `${percent}%`);
                 volumeBar.style.background = `linear-gradient(to right, var(--primary) ${percent}%, rgba(0,0,0,0.08) ${percent}%)`;
             };
 
@@ -1295,7 +1294,9 @@
                     saveAudioProgramPlayerState();
                     updateVolumeUI(vol);
                 });
-                volumeBar.addEventListener('wheel', (e) => {
+                const volumeWheelTarget = volumeBar.closest('.official-site-music-volume') || volumeBar;
+                volumeWheelTarget.addEventListener('wheel', (e) => {
+                    if (!e.deltaY || e.ctrlKey) return;
                     e.preventDefault();
                     const step = e.deltaY < 0 ? 0.05 : -0.05;
                     const nextVol = Math.max(0, Math.min(1, (audioEl.muted ? 0 : audioEl.volume) + step));
@@ -1767,7 +1768,8 @@
                 } else {
                     volumeIcon.dataset.volume = 'high';
                 }
-                const percent = vol * 100;
+                const percent = audioEl.muted ? 0 : vol * 100;
+                volumeBar.style.setProperty('--range-fill', `${percent}%`);
                 volumeBar.style.background = `linear-gradient(to right, var(--primary) ${percent}%, rgba(0,0,0,0.08) ${percent}%)`;
             };
 
@@ -2030,38 +2032,29 @@
             return loadingTip;
         }
 
+        function formatVideoPlayCount(value) {
+            const count = Number(value) || 0;
+            if (count >= 10000) return `${(count / 10000).toFixed(1).replace(/\.0$/, '')}万`;
+            return String(count);
+        }
+
         function createVideoCard(item) {
             const coverUrl = item.thumbPath ? `https://source.48.cn${item.thumbPath}` : '';
             const dateStr = formatFullTime(item.ctime).split(' ')[0];
+            const playText = formatVideoPlayCount(item.play);
             const card = document.createElement('div');
             card.className = 'video-card';
             card.dataset.videoId = item.videoId;
 
-            card.style.cssText = `
-                                background: var(--input-bg);
-                                border-radius: 12px;
-                                overflow: hidden;
-                                border: 1px solid var(--border);
-                                cursor: pointer;
-                                transition: border-color 0.15s ease;
-                            `;
-
             card.innerHTML = `
-    <div style="width: 100%; aspect-ratio: 16 / 9; overflow: hidden; position: relative; background: #111; border-radius: 6px;">
-        <img src="${coverUrl}" loading="lazy" decoding="async" style="width: 100%; height: 100%; object-fit: cover; display: block;">
-
-        <div style="position: absolute; bottom: 4px; right: 4px; background: rgba(0,0,0,0.6); color: white; font-size: 9px; padding: 1px 4px; border-radius: 3px;">
-            ${escapeMediaHtml(item.typeName || '视频')}
-        </div>
+    <div class="video-card-cover">
+        <img src="${coverUrl}" loading="lazy" decoding="async" alt="">
+        <div class="video-card-badge">${escapeMediaHtml(item.typeName || '视频')}</div>
     </div>
-
-    <div style="padding: 8px 8px 6px 8px;">
-        <div style="font-weight: 600; font-size: 12.5px; color: var(--text); margin-bottom: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.3; height: 32px;">
-            ${escapeMediaHtml(item.title || '')}
-        </div>
-
-        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; line-height: 14px; color: var(--text-sub); opacity: 0.8;">
-            <span style="color: #fa8c16; font-weight: 500;">▶ ${item.play || 0}</span>
+    <div class="video-card-body">
+        <div class="video-card-title" title="${escapeMediaHtml(item.title || '')}">${escapeMediaHtml(item.title || '')}</div>
+        <div class="video-card-meta">
+            <span class="video-card-plays"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.6v8.8L12.4 8 5 3.6z"/></svg>${playText}</span>
             <span>${dateStr}</span>
         </div>
     </div>

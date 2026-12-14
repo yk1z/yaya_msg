@@ -17,8 +17,10 @@
         }
     </script>
     <link rel="icon" href="./icon.png" type="image/x-icon">
+    <link rel="preconnect" href="https://music.gnz.hk" crossorigin>
+    <link rel="preconnect" href="https://source.48.cn">
     <link rel="stylesheet" href="style.css?v=__YAYA_BUILD_VERSION__">
-    <link rel="stylesheet" href="./src/renderer/netface.css">
+    <link rel="stylesheet" href="./src/renderer/netface.css?v=__YAYA_BUILD_VERSION__">
     <link rel="stylesheet" href="./src/web/web-overrides.css?v=__YAYA_BUILD_VERSION__">
     <link rel="stylesheet" href="./src/web/pocket-home.css?v=__YAYA_BUILD_VERSION__">
 
@@ -320,7 +322,7 @@
                 </div>
 
                 <button id="sortBtn" class="btn btn-secondary btn-full" onclick="toggleSortOrder()">
-                    当前：最新在前
+                    最新消息在前
                 </button>
             </div>
             <div class="sidebar-group" id="sb-analysis" style="display: flex; flex-direction: column; gap: 10px;">
@@ -356,9 +358,6 @@
             </div>
             <div class="sidebar-group" id="sb-message-data" style="display: flex; flex-direction: column; gap: 10px;">
                 <div class="group-title" style="margin-bottom: 0;">消息数据</div>
-                <button class="btn btn-secondary btn-full" onclick="forceReloadData()">
-                    更新数据
-                </button>
                 <button class="btn btn-secondary btn-full" onclick="openMessageDataFolder()">
                     数据文件夹
                 </button>
@@ -983,10 +982,12 @@
                                         <div style="position: relative; width: 70px;">
                                             <span
                                                 style="position: absolute; left: 8px; top: 50%; transform: translateY(-55%); color: var(--text-sub); pointer-events: none; line-height: 1;">+</span>
-                                            <input type="text" id="login-area" class="input-control" value="86"
+                                            <input type="tel" id="login-area" class="input-control" value="86"
+                                                inputmode="numeric" autocomplete="tel-country-code"
                                                 style="padding-left: 20px; text-align: center;" placeholder="86">
                                         </div>
-                                        <input type="text" id="login-mobile" class="input-control" placeholder="请输入手机号"
+                                        <input type="tel" id="login-mobile" class="input-control" placeholder="请输入手机号"
+                                            inputmode="tel" autocomplete="tel-national" enterkeyhint="send"
                                             style="flex: 1;">
                                         <button id="btn-send-sms" class="btn btn-secondary" onclick="handleSendSms()"
                                             style="width: 100px;">
@@ -996,10 +997,10 @@
                                 </div>
 
                                 <div id="sms-verification-area" class="Box-row"
-                                    style="display: none; background: #fffbe6; border-color: #ffe58f; margin-bottom: 15px; padding: 10px;">
+                                    style="display: none; background: color-mix(in srgb, #faad14 12%, var(--card)); border-color: color-mix(in srgb, #faad14 42%, var(--border)); margin-bottom: 15px; padding: 10px;">
                                     <div
                                         style="font-weight: bold; font-size: 13px; color: #faad14; margin-bottom: 8px;">
-                                        安全验证: <span id="verify-question-text" style="color: #333;"></span>
+                                        安全验证: <span id="verify-question-text" style="color: var(--text);"></span>
                                     </div>
                                     <div id="verify-options-container"
                                         style="display: flex; flex-wrap: wrap; gap: 8px;">
@@ -1010,6 +1011,7 @@
                                     <div class="login-code-field">
                                         <label for="login-code" class="login-field-label">验证码</label>
                                         <input type="text" id="login-code" class="input-control" placeholder="请输入短信验证码"
+                                            inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go"
                                             maxlength="6">
                                     </div>
                                     <div id="sms-login-client-profile-slot">
@@ -1085,7 +1087,8 @@
                                     <div class="login-code-field">
                                         <label for="login-token" class="login-field-label">Token</label>
                                         <input type="text" id="login-token" class="input-control"
-                                            placeholder="在此粘贴 Token">
+                                            autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                                            enterkeyhint="go" placeholder="在此粘贴 Token">
                                     </div>
                                     <div id="token-login-client-profile-slot"></div>
                                 </div>
@@ -1285,7 +1288,30 @@
                             <h2 class="page-title">下载管理</h2>
                         </div>
                     </div>
+                    <div class="downloads-toolbar">
+                        <div class="downloads-tabs" role="tablist" aria-label="下载分类">
+                            <button type="button" id="downloads-tab-active" class="downloads-tab-btn active" role="tab" aria-selected="true" data-downloads-tab="active">
+                                <span>正在下载</span>
+                                <span id="downloads-active-count" class="downloads-tab-count">0</span>
+                            </button>
+                            <button type="button" id="downloads-tab-history" class="downloads-tab-btn" role="tab" aria-selected="false" data-downloads-tab="history">
+                                <span>历史下载</span>
+                                <span id="downloads-history-count" class="downloads-tab-count">0</span>
+                            </button>
+                        </div>
+                        <div class="downloads-toolbar-actions">
+                            <div id="downloads-history-filters" class="downloads-history-filters" role="group" aria-label="历史下载分类" style="display: none;">
+                                <button type="button" class="downloads-filter-btn active" data-history-filter="all">全部</button>
+                                <button type="button" class="downloads-filter-btn" data-history-filter="vod">回放下载</button>
+                                <button type="button" class="downloads-filter-btn" data-history-filter="clip">回放切片</button>
+                                <button type="button" class="downloads-filter-btn" data-history-filter="live-record">直播录制</button>
+                                <button type="button" class="downloads-filter-btn" data-history-filter="live-clip">直播切片</button>
+                            </div>
+                            <button type="button" id="btn-clear-download-history" class="btn btn-secondary downloads-action-btn" style="display: none;" disabled>清空历史</button>
+                        </div>
+                    </div>
                     <div id="downloads-panel-host"></div>
+                    <div id="downloadHistoryList" class="download-manager downloads-history-list" style="display: none;"></div>
                 </div>
             </div>
 
@@ -2039,8 +2065,8 @@
                             </div>
 
                             <div id="video-list-grid" style="display: grid; 
-            grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); 
-            gap: 15px; 
+            grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+            gap: 16px;
             padding-bottom: 40px;
             align-content: start;">
                             </div>
@@ -2048,6 +2074,7 @@
                     </div>
 
                     <div id="video-player-modal"
+                        onclick="if (event.target === this) closeVideoPlayer()"
                         style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 2000; align-items: center; justify-content: center; flex-direction: column;">
                         <button type="button" aria-label="关闭视频" onclick="closeVideoPlayer()"
                             style="position: absolute; top: 64px; right: 20px; z-index: 2001; padding: 0; background: none; border: none; color: white; font-size: 34px; line-height: 1; cursor: pointer;"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>

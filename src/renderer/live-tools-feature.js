@@ -496,40 +496,74 @@
             return buildLiveCaptureFileName(currentPlayingItem, startedAt, '直播切片');
         }
 
-        function ensureLiveRecordDownloadTask(taskId, fileName, statusText) {
+        function formatLiveTaskTimestamp(rawTime) {
+            const d = new Date(Number(rawTime) || Date.now());
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        }
+
+        function ensureLiveRecordDownloadTask(taskId, fileName, statusText, displayInfo = null) {
             const downloadList = document.getElementById('downloadList');
             if (!downloadList) return;
             if (downloadList.innerText.includes('暂无')) downloadList.replaceChildren();
 
+            const cardTitle = String(displayInfo?.title || '').trim() || fileName;
+            const cardMeta = String(displayInfo?.meta || '').trim();
+            const cardType = displayInfo?.taskType || 'live-record';
+            const cardTypeLabel = cardType === 'live-clip' ? '直播切片' : '直播录制';
             let taskEl = document.getElementById(taskId);
             if (!taskEl) {
                 taskEl = document.createElement('div');
                 taskEl.className = 'download-item';
                 taskEl.id = taskId;
-                taskEl.dataset.taskType = 'live-record';
+                taskEl.dataset.taskType = cardType;
+                taskEl.dataset.downloadTitle = cardTitle;
+                taskEl.dataset.downloadMeta = cardMeta;
                 taskEl.innerHTML = `
                     <div class="download-title-row">
-                        <div class="download-title-line"></div>
+                        <div class="download-title-group">
+                            <div class="download-title-line"></div>
+                            <span class="download-type-badge"></span>
+                            <span class="download-status-badge is-downloading">录制中</span>
+                        </div>
                         <button class="btn-cancel">取消</button>
                     </div>
-                    <div class="progress-container" style="margin: 5px 0;">
+                    <div class="download-detail-row">
+                        <span class="download-meta-text"></span>
+                        <b class="download-percent"></b>
+                    </div>
+                    <div class="progress-container">
                         <div class="progress-fill" style="width: 100%; opacity: 0.5;"></div>
                     </div>
-                    <span class="download-status-text"></span>
+                    <div class="download-footer-row">
+                        <span class="download-status-text"></span>
+                        <span class="download-metrics-text"></span>
+                    </div>
                 `;
                 taskEl.querySelector('.btn-cancel')?.addEventListener('click', () => {
                     if (typeof window.cancelDownloadTask === 'function') {
                         window.cancelDownloadTask(taskId);
                     }
                 });
+                const typeBadgeEl = taskEl.querySelector('.download-type-badge');
+                if (typeBadgeEl) typeBadgeEl.textContent = cardTypeLabel;
                 downloadList.prepend(taskEl);
+                window.YayaDownloadManager?.sync?.();
             }
 
             const titleEl = taskEl.querySelector('.download-title-line');
+            const metaEl = taskEl.querySelector('.download-meta-text');
             const statusEl = taskEl.querySelector('.download-status-text');
-            if (titleEl) {
-                titleEl.textContent = fileName;
-                titleEl.title = fileName;
+            if (displayInfo?.title || !taskEl.dataset.downloadTitle) {
+                if (titleEl) {
+                    titleEl.textContent = cardTitle;
+                    titleEl.title = cardTitle;
+                }
+                taskEl.dataset.downloadTitle = cardTitle;
+            }
+            if (displayInfo?.meta || !taskEl.dataset.downloadMeta) {
+                if (metaEl) metaEl.textContent = cardMeta;
+                taskEl.dataset.downloadMeta = cardMeta;
             }
             if (statusEl) statusEl.textContent = statusText;
         }
@@ -1111,7 +1145,11 @@
                 const task = { taskId, memberId: member.id, liveId, fileName, sessionId, recordingStartedAt: 0 };
                 autoLiveRecordTasks.set(member.id, task);
                 autoLiveRecordTaskOwners.set(taskId, member.id);
-                ensureLiveRecordDownloadTask(taskId, fileName, `自动录制中，正在连接直播流${statusDots}`);
+                ensureLiveRecordDownloadTask(taskId, fileName, `自动录制中，正在连接直播流${statusDots}`, {
+                    taskType: 'live-record',
+                    title: item?.title || item?.liveTitle || member.name || fileName,
+                    meta: `${item?.userInfo?.nickname || item?.nickname || member.name || '未知成员'} · ${formatLiveTaskTimestamp(item?.startTime || item?.ctime || startedAt)}`
+                });
                 updateAutoLiveRecordUi();
                 renderAutoLiveRecordMembers();
                 ipcRenderer.send('start-record', {
@@ -1305,6 +1343,7 @@
             const art = getCurrentArt();
             clipStartTime = time;
             if (clipEndTime !== null && clipEndTime <= clipStartTime) clipEndTime = null;
+            window.preloadYayaWebClipEngine?.();
             updateClipUI();
             if (art && art.notice) art.notice.show = '已打点起点';
             if (art) art.seek = time;
@@ -1353,7 +1392,12 @@
                 ensureLiveRecordDownloadTask(
                     currentRecordTaskId,
                     currentRecordFileName,
-                    `正在录制直播${statusDots}`
+                    `正在录制直播${statusDots}`,
+                    {
+                        taskType: 'live-clip',
+                        title: currentPlayingItem?.liveTitle || currentPlayingItem?.title || currentPlayingItem?.userInfo?.nickname || currentRecordFileName,
+                        meta: `${currentPlayingItem?.userInfo?.nickname || currentPlayingItem?.nickname || '未知成员'} · ${formatLiveTaskTimestamp(currentRecordStartedAt)}`
+                    }
                 );
 
                 const startDisplay = getClipElement('start-display', 'clip-start-display');
@@ -1364,6 +1408,7 @@
 
             clipStartTime = art.currentTime;
             if (clipEndTime !== null && clipEndTime <= clipStartTime) clipEndTime = null;
+            window.preloadYayaWebClipEngine?.();
             updateClipUI();
             if (art.notice) art.notice.show = '已设定起点';
         }
@@ -1498,28 +1543,46 @@
             };
 
             const fileName = `回放切片_【${nickname}】${streamStartDateStr}_${startStrFile}~${endStrFile}`;
-            const displayName = `回放切片_【${nickname}】${streamStartDateStr}_${formatRelativeTimeUI(startTime)}~${formatRelativeTimeUI(endTime)}`;
+            const clipTitle = currentPlayingItem?.liveTitle || currentPlayingItem?.title || `回放切片 · ${nickname}`;
+            const rangeLabel = `${formatRelativeTimeUI(startTime)}~${formatRelativeTimeUI(endTime)}`;
+            const streamDateLabel = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+            const clipMeta = `${nickname} · ${streamDateLabel} · ${rangeLabel}`;
+            const escapeClipHtml = (val) => String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
             const taskId = `clip_${window.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
             const downloadList = document.getElementById('downloadList');
 
             if (downloadList) {
-                if (downloadList.innerText.includes('暂无下载任务')) downloadList.replaceChildren();
+                Array.from(downloadList.children).forEach((el) => {
+                    if (!el.classList?.contains('download-item')) el.remove();
+                });
                 downloadList.insertAdjacentHTML('afterbegin', `
-                <div class="download-item" id="${taskId}" data-task-type="clip">
+                <div class="download-item" id="${taskId}" data-task-type="clip" data-download-title="${escapeClipHtml(clipTitle)}" data-download-meta="${escapeClipHtml(clipMeta)}">
                     <div class="download-title-row">
-                        <div class="download-title-line" title="${displayName}">${displayName}</div>
+                        <div class="download-title-group">
+                            <div class="download-title-line" title="${escapeClipHtml(clipTitle)}">${escapeClipHtml(clipTitle)}</div>
+                            <span class="download-type-badge">回放切片</span>
+                            <span class="download-status-badge is-processing">切片中</span>
+                        </div>
                         <button class="btn-cancel" onclick="cancelDownloadTask('${taskId}')">取消</button>
                     </div>
                     <div class="download-detail-row">
-                        <span>视频切片</span>
+                        <span class="download-meta-text">${escapeClipHtml(clipMeta)}</span>
                         <b class="download-percent">0%</b>
                     </div>
-                    <div class="progress-container" style="margin: 5px 0;">
-                        <div class="progress-fill"></div>
+                    <div class="progress-container">
+                        <div class="progress-fill is-processing"></div>
                     </div>
-                    <span class="download-status-text">正在准备切片${statusDots}</span>
+                    <div class="download-footer-row">
+                        <span class="download-status-text">正在准备切片${statusDots}</span>
+                        <span class="download-metrics-text"></span>
+                    </div>
                 </div>
             `);
+                window.YayaDownloadManager?.sync?.();
             }
 
             if (art.notice) art.notice.show = '切片任务已开始';

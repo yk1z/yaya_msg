@@ -54,6 +54,8 @@ __pycache__/
 /src/renderer/database/runtime.js
 /src/renderer/database/tailwind.css
 /src/renderer/vendor/
+/src/renderer/web-index.mjs
+/src/renderer/chunks/web-chunk-*.mjs
 
 /design-qa.md
 /message-layout-*.png

@@ -256,6 +256,11 @@ window.addEventListener('wheel', (event) => {
 }, { passive: false, capture: true });
 
 window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !document.fullscreenElement) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+    }
     if (!event.ctrlKey && !event.metaKey) return;
 
     const key = String(event.key || '').toLowerCase();

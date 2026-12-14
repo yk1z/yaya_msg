@@ -1797,7 +1797,6 @@ html[data-theme="light"] .home-view {
 }
 
 .media-search-shell:focus-within .media-search-icon {
-    color: var(--primary);
     transform: translateY(-50%);
 }
 
@@ -2462,6 +2461,116 @@ body.topbar-page-title-enabled #view-private-messages .private-messages-layout {
     flex-direction: column;
 }
 
+#view-downloads .downloads-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+
+#view-downloads .downloads-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+}
+
+#view-downloads .downloads-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.16s ease, color 0.16s ease;
+}
+
+#view-downloads .downloads-tab-btn:hover {
+    color: var(--text-main);
+}
+
+#view-downloads .downloads-tab-btn.active {
+    background: var(--primary);
+    color: #fff;
+}
+
+#view-downloads .downloads-tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    background: rgba(127, 127, 127, 0.18);
+    color: inherit;
+}
+
+#view-downloads .downloads-tab-btn.active .downloads-tab-count {
+    background: rgba(255, 255, 255, 0.24);
+    color: #fff;
+}
+
+#view-downloads .downloads-toolbar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#view-downloads .downloads-history-filters {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+}
+
+#view-downloads .downloads-filter-btn {
+    height: 26px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+#view-downloads .downloads-filter-btn:hover {
+    color: var(--text-main);
+    background: rgba(127, 127, 127, 0.1);
+}
+
+#view-downloads .downloads-filter-btn.active {
+    background: color-mix(in srgb, var(--primary) 16%, transparent);
+    color: var(--primary);
+    font-weight: 600;
+}
+
+#view-downloads .downloads-action-btn {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 12px;
+    border-radius: 8px;
+}
+
 #view-downloads #sb-download {
     display: flex;
     flex-direction: column;
@@ -2473,38 +2582,183 @@ body.topbar-page-title-enabled #view-private-messages .private-messages-layout {
     flex: 1;
 }
 
-#view-downloads #downloadList.download-manager {
+#view-downloads #downloadList.download-manager,
+#view-downloads #downloadHistoryList.download-manager {
     margin-top: 0;
     max-height: none;
     min-height: 0;
     flex: 1;
     overflow-y: auto;
     padding-right: 6px;
-    gap: 12px;
+    gap: 10px;
 }
 
 #view-downloads .download-item {
-    padding: 14px;
-    border-radius: 14px;
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.08);
+    padding: 14px 16px;
+    border-radius: 12px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06);
+    gap: 8px;
+}
+
+#view-downloads .download-title-row {
+    align-items: center;
+    gap: 10px;
+}
+
+#view-downloads .download-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
 }
 
 #view-downloads .download-title-line {
-    font-size: 16px;
+    font-size: 15px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#view-downloads .download-type-badge {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--input-bg);
+    color: var(--text-sub);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+}
+
+#view-downloads .download-status-badge {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+    background: rgba(127, 127, 127, 0.16);
+    color: var(--text-sub);
+}
+
+#view-downloads .download-status-badge.is-downloading {
+    background: rgba(235, 115, 165, 0.16);
+    color: var(--primary);
+}
+
+#view-downloads .download-status-badge.is-processing {
+    background: rgba(108, 138, 255, 0.16);
+    color: #6c8aff;
+}
+
+#view-downloads .download-status-badge.is-success {
+    background: rgba(40, 167, 69, 0.16);
+    color: #2fb350;
+}
+
+#view-downloads .download-status-badge.is-error {
+    background: rgba(255, 77, 79, 0.16);
+    color: #ff5b5e;
+}
+
+#view-downloads .download-status-badge.is-canceled {
+    background: rgba(127, 127, 127, 0.18);
+    color: var(--text-sub);
+}
+
+#view-downloads .download-card-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+
+#view-downloads .download-mini-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-main);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+#view-downloads .download-mini-btn:hover {
+    background: rgba(127, 127, 127, 0.14);
+}
+
+#view-downloads .download-mini-btn.is-danger:hover {
+    border-color: rgba(255, 77, 79, 0.5);
+    color: #ff5b5e;
 }
 
 #view-downloads .download-detail-row {
+    font-size: 12px;
+    align-items: center;
+    gap: 12px;
+}
+
+#view-downloads .download-meta-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#view-downloads .download-percent {
+    font-variant-numeric: tabular-nums;
     font-size: 13px;
+    color: var(--text-main);
+}
+
+#view-downloads .download-footer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--text-sub);
 }
 
 #view-downloads .download-status-text {
     font-size: 12px;
-    margin-top: 6px;
+    margin-top: 0;
+}
+
+#view-downloads .download-metrics-text {
+    font-size: 12px;
+    color: var(--text-sub);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
 }
 
 #view-downloads .progress-container {
-    height: 8px;
+    height: 6px;
     border-radius: 999px;
+    margin: 2px 0;
+}
+
+#view-downloads .progress-fill.is-processing {
+    background: #6c8aff;
+}
+
+#view-downloads .downloads-empty-state {
+    text-align: center;
+    color: var(--text-sub);
+    font-size: 13px;
+    padding: 44px 16px;
+    border: 1px dashed var(--border);
+    border-radius: 12px;
 }
 
 .invoice-shell {
@@ -2550,7 +2804,7 @@ body.topbar-page-title-enabled #view-private-messages .private-messages-layout {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: visible;
 }
 
 .invoice-apply-panel {
@@ -3622,9 +3876,23 @@ html[data-theme="dark"] .official-site-music-table-head {
 }
 
 .official-site-music-sort span {
-    width: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
     color: var(--primary);
-    font-size: 11px;
+}
+
+.official-site-music-sort-icon {
+    width: 13px;
+    height: 13px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    display: block;
 }
 
 .official-site-music-sort span:empty {
@@ -3633,8 +3901,8 @@ html[data-theme="dark"] .official-site-music-table-head {
 
 .official-site-music-card {
     width: 100%;
-    min-height: 62px;
-    padding: 8px 18px;
+    min-height: 52px;
+    padding: 6px 18px;
     border: none;
     border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
     border-radius: 0;
@@ -3654,8 +3922,8 @@ html[data-theme="dark"] .official-site-music-table-head {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 42px;
-    height: 42px;
+    width: 36px;
+    height: 36px;
     border-radius: 6px;
     background: rgba(77, 190, 238, 0.14);
     color: var(--primary);
@@ -3939,12 +4207,14 @@ html[data-theme="dark"] .official-site-music-table-head {
     position: absolute;
     left: 14px;
     right: 14px;
-    top: -3px;
+    top: -4px;
     z-index: 4;
-    height: 4px;
+    height: 6px;
     border-radius: 999px;
     pointer-events: none;
-    transition: top 0.2s, height 0.2s;
+    scale: 1 0.667;
+    transform-origin: left center;
+    transition: scale 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .official-site-music-progress-track {
@@ -3957,13 +4227,12 @@ html[data-theme="dark"] .official-site-music-table-head {
     background: var(--primary);
     transform: translateZ(0) scaleX(var(--progress-scale, 0));
     transform-origin: left center;
-    will-change: transform;
+    will-change: transform, scale;
 }
 
 .official-site-music-player:has(.official-site-music-progress:hover) .official-site-music-progress-track,
 .official-site-music-player:has(.official-site-music-progress:hover) .official-site-music-progress-fill {
-    top: -4px;
-    height: 6px;
+    scale: 1 1;
 }
 
 .official-site-music-progress.premium-slider::-webkit-slider-thumb {
@@ -7192,54 +7461,64 @@ input::-webkit-calendar-picker-indicator {
 }
 
 .message-date-wrapper .flip-date-panel {
-    padding: 12px;
-    gap: 12px;
-    border-radius: 14px;
+    padding: 10px;
+    gap: 10px;
+    border-radius: 12px;
+    box-sizing: border-box;
 }
 
 .message-date-wrapper .flip-date-field-row {
-    gap: 8px;
-}
-
-.message-date-wrapper .flip-date-field-card {
-    border-radius: 12px;
-    padding: 9px 10px;
-}
-
-.message-date-wrapper .flip-calendar-shell {
-    padding: 10px;
-    border-radius: 14px;
-}
-
-.message-date-wrapper .flip-calendar-header {
-    gap: 8px;
-    margin-bottom: 10px;
-}
-
-.message-date-wrapper .flip-calendar-nav-group {
     gap: 6px;
 }
 
-.message-date-wrapper .flip-calendar-nav {
-    width: 28px;
-    height: 28px;
+.message-date-wrapper .flip-date-field-card {
     border-radius: 10px;
+    padding: 8px 9px;
+}
+
+.message-date-wrapper .flip-calendar-shell {
+    padding: 8px;
+    border-radius: 10px;
+    box-sizing: border-box;
+}
+
+.message-date-wrapper .flip-calendar-header {
+    gap: 4px;
+    margin-bottom: 8px;
+}
+
+.message-date-wrapper .flip-calendar-nav-group {
+    gap: 3px;
+}
+
+.message-date-wrapper .flip-calendar-nav {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 6px;
+    font-size: 11px;
 }
 
 .message-date-wrapper .flip-calendar-title {
-    min-width: 92px;
-    font-size: 14px;
+    min-width: 0;
+    flex: 1;
+    text-align: center;
+    font-size: 13px;
+    white-space: nowrap;
 }
 
 .message-date-wrapper .flip-calendar-weekdays,
 .message-date-wrapper .flip-calendar-grid {
-    gap: 5px;
+    gap: 2px;
 }
 
 .message-date-wrapper .flip-calendar-day {
-    height: 32px;
-    border-radius: 10px;
-    font-size: 14px;
+    min-width: 0;
+    width: 100%;
+    height: 28px;
+    padding: 0;
+    border-radius: 7px;
+    font-size: 12px;
 }
 
 .message-date-wrapper .flip-calendar-footer {
@@ -9297,9 +9576,23 @@ html[data-theme="dark"] .audio-program-table-head {
 }
 
 .audio-program-sort span {
-    width: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
     color: var(--primary);
-    font-size: 11px;
+}
+
+.audio-program-sort-icon {
+    width: 13px;
+    height: 13px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    display: block;
 }
 
 .audio-program-sort span:empty {
@@ -9308,8 +9601,8 @@ html[data-theme="dark"] .audio-program-table-head {
 
 .audio-program-row {
     width: 100%;
-    min-height: 70px;
-    padding: 8px 18px;
+    min-height: 58px;
+    padding: 6px 18px;
     border: none;
     border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
     background: color-mix(in srgb, var(--input-bg) 16%, transparent);
@@ -9357,8 +9650,8 @@ html[data-theme="dark"] .audio-program-table-head {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 52px;
-    height: 52px;
+    width: 40px;
+    height: 40px;
     flex-shrink: 0;
     overflow: hidden;
     border-radius: 6px;
@@ -10096,6 +10389,82 @@ audio::-webkit-media-controls-panel {
 #video-list-grid > .video-card.is-offscreen {
     content-visibility: hidden;
     contain-intrinsic-block-size: var(--video-card-content-height, 200px);
+}
+
+.video-card {
+    background: var(--input-bg);
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+}
+
+.video-card-cover {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    position: relative;
+    background: #111;
+}
+
+.video-card-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.video-card-badge {
+    position: absolute;
+    bottom: 6px;
+    right: 6px;
+    background: rgba(0, 0, 0, 0.62);
+    color: #fff;
+    font-size: 11px;
+    line-height: 1.3;
+    padding: 2px 6px;
+    border-radius: 4px;
+}
+
+.video-card-body {
+    padding: 10px 10px 9px;
+}
+
+.video-card-title {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text);
+    margin-bottom: 8px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.38;
+    height: 36px;
+}
+
+.video-card-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11.5px;
+    line-height: 14px;
+    color: var(--text-sub);
+    font-variant-numeric: tabular-nums;
+}
+
+.video-card-plays {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.video-card-plays svg {
+    width: 12px;
+    height: 12px;
+    fill: currentColor;
+    display: block;
 }
 
 .video-tag {

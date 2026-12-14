@@ -257,6 +257,31 @@ export function createPocketAuthFeature({
         }
     }
 
+    function bindLoginEnterSubmit() {
+        const bindEnter = (id, handler) => {
+            const el = document.getElementById(id);
+            if (!el || el.dataset.enterSubmitBound === '1') return;
+            el.dataset.enterSubmitBound = '1';
+            el.addEventListener('keydown', (event) => {
+                if (event.key !== 'Enter' || event.isComposing) return;
+                event.preventDefault();
+                handler();
+            });
+        };
+        bindEnter('login-mobile', () => {
+            const sendBtn = document.getElementById('btn-send-sms');
+            if (sendBtn && !sendBtn.disabled) void handleSendSms();
+        });
+        bindEnter('login-code', () => { void handleLoginByCode(); });
+        bindEnter('login-token', () => { void checkToken(true); });
+        restoreSmsCountdown();
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bindLoginEnterSubmit, { once: true });
+    } else {
+        bindLoginEnterSubmit();
+    }
+
     document.addEventListener('DOMContentLoaded', renderSavedPocketAccounts, { once: true });
 
     function readStoredMeet48Auth() {
@@ -1492,9 +1517,19 @@ export function createPocketAuthFeature({
         }
     }
 
-    function startCountdown(seconds) {
+    const SMS_COOLDOWN_STORAGE_KEY = 'yaya_sms_cooldown_until_v1';
+
+    function startCountdown(seconds, persist = true) {
         const btn = document.getElementById('btn-send-sms');
-        let left = seconds;
+        if (!btn) return;
+        const codeInput = document.getElementById('login-code');
+        if (persist && codeInput) codeInput.focus();
+        let left = Math.max(1, Math.ceil(Number(seconds) || 60));
+        if (persist) {
+            try {
+                localStorage.setItem(SMS_COOLDOWN_STORAGE_KEY, String(Date.now() + left * 1000));
+            } catch {}
+        }
 
         btn.disabled = true;
         btn.innerText = window.YayaRendererUtils.t(`${left}s 后重试`);
@@ -1505,12 +1540,26 @@ export function createPocketAuthFeature({
             left--;
             if (left <= 0) {
                 clearInterval(smsTimer);
+                smsTimer = null;
+                try { localStorage.removeItem(SMS_COOLDOWN_STORAGE_KEY); } catch {}
                 btn.disabled = false;
                 btn.innerText = window.YayaRendererUtils.t('获取验证码');
             } else {
                 btn.innerText = window.YayaRendererUtils.t(`${left}s 后重试`);
             }
         }, 1000);
+    }
+
+    function restoreSmsCountdown() {
+        try {
+            const until = Number(localStorage.getItem(SMS_COOLDOWN_STORAGE_KEY) || 0);
+            const remaining = Math.ceil((until - Date.now()) / 1000);
+            if (remaining > 0 && remaining <= 120) {
+                startCountdown(remaining, false);
+            } else if (until) {
+                localStorage.removeItem(SMS_COOLDOWN_STORAGE_KEY);
+            }
+        } catch {}
     }
 
     function completeSmsLogin(res, clientProfile, loginGeneration) {

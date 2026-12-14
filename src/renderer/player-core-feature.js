@@ -460,12 +460,120 @@
             });
         }
 
+        function isSafariWebRuntime() {
+            if (window.desktop?.platform !== 'web') return false;
+            const ua = String(navigator.userAgent || '');
+            const isIOS = /iPhone|iPad|iPod/i.test(ua)
+                || (/Macintosh/i.test(ua) && Number(navigator.maxTouchPoints) > 1);
+            const isDesktopSafari = /Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Android/i.test(ua);
+            return isIOS || isDesktopSafari;
+        }
+
         function canUseNativeHls(video) {
             if (!video || typeof video.canPlayType !== 'function') return false;
             return Boolean(
                 video.canPlayType('application/vnd.apple.mpegurl') ||
                 video.canPlayType('application/x-mpegURL')
             );
+        }
+
+        function installSafariVodVisibilityResync(video) {
+            if (!video || !isSafariWebRuntime()) return null;
+            let disposed = false;
+            let hiddenAt = 0;
+            let lastPlayingAt = 0;
+            let wasPlayingBeforeHidden = false;
+            let pendingResyncUntil = 0;
+            let rafId = 0;
+
+            const isInPiP = () => video.webkitPresentationMode === 'picture-in-picture'
+                || document.pictureInPictureElement === video;
+
+            const performResync = () => {
+                rafId = 0;
+                if (disposed || video.ended || video.seeking || isInPiP()) return;
+                if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+                if (video.hls && typeof video.hls.startLoad === 'function') {
+                    try { video.hls.startLoad(); } catch (error) { window.YayaRendererUtils.reportIgnoredError(error, 'player-core:safari-hls-resume'); }
+                }
+                const currentTime = Number(video.currentTime);
+                const duration = Number(video.duration);
+                if (!Number.isFinite(currentTime) || currentTime <= 0) return;
+                if (Number.isFinite(duration) && duration > 0 && currentTime >= duration - 0.1) return;
+                try {
+                    video.currentTime = currentTime;
+                } catch (error) {
+                    window.YayaRendererUtils.reportIgnoredError(error, 'player-core:safari-vod-resync');
+                }
+            };
+
+            const scheduleResync = () => {
+                if (rafId) cancelAnimationFrame(rafId);
+                rafId = requestAnimationFrame(performResync);
+            };
+
+            const markHidden = () => {
+                if (disposed || hiddenAt) return;
+                hiddenAt = Date.now();
+                wasPlayingBeforeHidden = (!video.paused && !video.ended)
+                    || (!video.ended && Date.now() - lastPlayingAt < 1200);
+            };
+
+            const handleVisibilityChange = () => {
+                if (disposed) return;
+                if (document.visibilityState === 'hidden') {
+                    markHidden();
+                    return;
+                }
+                if (document.visibilityState !== 'visible' || !hiddenAt) return;
+                const awayMs = Date.now() - hiddenAt;
+                const shouldAutoResume = wasPlayingBeforeHidden && video.paused && !video.ended && !isInPiP();
+                hiddenAt = 0;
+                wasPlayingBeforeHidden = false;
+                if (shouldAutoResume) {
+                    pendingResyncUntil = awayMs >= 1500 ? Date.now() + 15000 : 0;
+                    void video.play().catch(() => {});
+                    return;
+                }
+                if (awayMs < 1500 || isInPiP()) return;
+                if (!video.paused && !video.ended) {
+                    pendingResyncUntil = 0;
+                    scheduleResync();
+                } else if (!video.ended) {
+                    pendingResyncUntil = Date.now() + 15000;
+                }
+            };
+
+            const handlePlaying = () => {
+                if (disposed) return;
+                lastPlayingAt = Date.now();
+                if (!pendingResyncUntil) return;
+                const active = Date.now() <= pendingResyncUntil;
+                pendingResyncUntil = 0;
+                if (active) scheduleResync();
+            };
+
+            const handleTimeUpdate = () => {
+                if (!disposed && !video.paused && !video.ended) {
+                    lastPlayingAt = Date.now();
+                }
+            };
+
+            document.addEventListener('visibilitychange', handleVisibilityChange);
+            window.addEventListener('pagehide', markHidden);
+            video.addEventListener('playing', handlePlaying);
+            video.addEventListener('timeupdate', handleTimeUpdate);
+
+            return () => {
+                if (disposed) return;
+                disposed = true;
+                if (rafId) cancelAnimationFrame(rafId);
+                rafId = 0;
+                document.removeEventListener('visibilitychange', handleVisibilityChange);
+                window.removeEventListener('pagehide', markHidden);
+                video.removeEventListener('playing', handlePlaying);
+                video.removeEventListener('timeupdate', handleTimeUpdate);
+            };
         }
 
         function cleanupAttachedHls(video) {
@@ -1505,7 +1613,7 @@
                 fullscreenWeb: true,
                 setting: true,
                 subtitleOffset: false,
-                pip: false,
+                pip: !isLiveContent && window.desktop?.platform === 'web',
                 flip: false,
                 playbackRate: !isLiveContent,
                 aspectRatio: false,
@@ -1763,6 +1871,13 @@
                         }
                     },
                     m3u8: function (video, videoUrl) {
+                        if (!isLiveContent && isSafariWebRuntime() && canUseNativeHls(video)) {
+                            cleanupAttachedHls(video);
+                            video.preservesPitch = true;
+                            video.webkitPreservesPitch = true;
+                            video.src = videoUrl;
+                            return;
+                        }
                         if (window.Hls?.isSupported?.()) {
                             attachStableHls(video, videoUrl, isLiveContent);
                         } else {
@@ -1793,7 +1908,10 @@
 
             setArt(nextArt);
             window.YayaRendererFeatures.installArtPlayerControlAutoHide?.(nextArt);
-            if (!isLiveContent) nextArt.yayaReplayMediaSession = window.YayaReplayMediaSession?.attach(nextArt.video, title);
+            if (!isLiveContent) {
+                nextArt.yayaReplayMediaSession = window.YayaReplayMediaSession?.attach(nextArt.video, title);
+                nextArt.yayaVodVisibilityCleanup = installSafariVodVisibilityResync(nextArt.video);
+            }
             if (!isLiveContent && !clearAuxPanels) {
                 renderDanmuListUI?.(vodDanmuData, window.desktop?.platform === 'web' ? null : {
                     id: replayId ? `member:${replayId}` : '',
@@ -1909,6 +2027,10 @@
 
             if (currentArt && currentArt.destroy) {
                 currentArt.yayaReplayMediaSession?.destroy();
+                if (typeof currentArt.yayaVodVisibilityCleanup === 'function') {
+                    currentArt.yayaVodVisibilityCleanup();
+                    currentArt.yayaVodVisibilityCleanup = null;
+                }
                 if (typeof currentArt.yayaLiveCleanup === 'function') {
                     currentArt.yayaLiveCleanup();
                     currentArt.yayaLiveCleanup = null;

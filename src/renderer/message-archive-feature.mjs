@@ -74,10 +74,10 @@ export function createMessageArchive({
 
         if (currentSortOrder === 'desc') {
             currentSortOrder = 'asc';
-            btn.innerText = window.YayaRendererUtils.t('当前：最早在前');
+            btn.innerText = window.YayaRendererUtils.t('最早消息在前');
         } else {
             currentSortOrder = 'desc';
-            btn.innerText = window.YayaRendererUtils.t('当前：最新在前');
+            btn.innerText = window.YayaRendererUtils.t('最新消息在前');
         }
 
         writeStoredStringSetting('msg_sort_order', currentSortOrder);
@@ -332,7 +332,7 @@ export function createMessageArchive({
             setMessageIndexLoadingState(false);
             initDateSelectors();
             const sortBtn = document.getElementById('sortBtn');
-            if (sortBtn) sortBtn.innerText = window.YayaRendererUtils.t(currentSortOrder === 'asc' ? '当前：最早在前' : '当前：最新在前');
+            if (sortBtn) sortBtn.innerText = window.YayaRendererUtils.t(currentSortOrder === 'asc' ? '最早消息在前' : '最新消息在前');
             const searchInput = document.getElementById('searchInput');
             if (searchInput) searchInput.disabled = false;
             syncMessageAnalysisButtons();

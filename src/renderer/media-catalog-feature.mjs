@@ -903,8 +903,8 @@ export function createMediaCatalogFeature({
         container.replaceChildren();
         if (filteredList.length === 0) {
             if (vodState.hasMore) {
-                if (!vodState.isLoading) container.innerHTML = '<div style="width:100%; text-align:center; color:#888;"><div>暂无匹配数据</div></div>';
-            } else container.innerHTML = '<div style="width:100%; text-align:center; color:#888;">暂无录播数据</div>';
+                if (!vodState.isLoading) container.innerHTML = '<div style="width:100%; grid-column:1 / -1; text-align:center; padding:20px; color:var(--text-sub);"><div>暂无匹配数据</div></div>';
+            } else container.innerHTML = '<div style="width:100%; grid-column:1 / -1; text-align:center; padding:20px; color:var(--text-sub);">暂无录播数据</div>';
             updatePaginationControls(0);
             return;
         }
@@ -1141,7 +1141,7 @@ export function createMediaCatalogFeature({
                 container.replaceChildren();
                 return;
             }
-            container.innerHTML = '<div style="width:100%; text-align:center; color:#888;">当前没有成员在直播</div>';
+            container.innerHTML = '<div style="width:100%; grid-column:1 / -1; text-align:center; padding:20px; color:var(--text-sub);">当前没有成员在直播</div>';
             return;
         }
 
@@ -1205,7 +1205,7 @@ export function createMediaCatalogFeature({
         });
 
         if (filtered.length === 0) {
-            container.innerHTML = '<div style="width:100%; text-align:center; color:#888; padding: 20px;">没有匹配的直播间</div>';
+            container.innerHTML = '<div style="width:100%; grid-column:1 / -1; text-align:center; padding:20px; color:var(--text-sub);">没有匹配的直播间</div>';
         } else {
             renderLiveList(filtered);
         }

@@ -5,7 +5,8 @@ export function createGalleryThumbnails(ipcRenderer, getScrollRoot) {
     let observer = null;
     const active = new Set();
     const queue = new Set();
-    const THUMB_CONCURRENCY = 18;
+    const isWeb = window.desktop?.platform === 'web';
+    const THUMB_CONCURRENCY = isWeb ? 6 : 18;
     const checking = new WeakSet();
     let frame = 0;
     let preloadDistance = 0;
@@ -26,7 +27,7 @@ export function createGalleryThumbnails(ipcRenderer, getScrollRoot) {
         if (!images.length) return;
         if (!observer && typeof IntersectionObserver === 'function') {
             const view = getScrollRoot();
-            preloadDistance = view?.clientHeight || window.innerHeight;
+            preloadDistance = Math.round((view?.clientHeight || window.innerHeight) * (isWeb ? 0.5 : 1));
             observer = new IntersectionObserver(entries => {
                 if (renderToken !== generation) return;
                 for (const { target, isIntersecting } of entries) {

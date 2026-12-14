@@ -35,30 +35,63 @@
         window.__appStartupComplete = false;
         window.__appStartupFailed = false;
 
+        function isNonFatalStartupMessage(detail) {
+            const text = String(detail || '');
+            return /ResizeObserver loop|Script error\.?$/i.test(text)
+                || (window.desktop && window.desktop.platform === 'web' && /switchView is not defined/i.test(text));
+        }
+
+        function isExternalScriptError(event) {
+            const filename = String(event?.filename || '');
+            if (!filename) return !event?.error && /^Script error\.?$/i.test(String(event?.message || ''));
+            if (/^(?:chrome|moz|safari|edge|ms-browser)-extension:/i.test(filename)) return true;
+            if (window.location?.origin && /^https?:/i.test(filename) && !filename.startsWith(window.location.origin)) return true;
+            return false;
+        }
+
+        function ensureShieldReloadButton() {
+            const shield = document.getElementById('loading-shield');
+            if (!shield || document.getElementById('shield-reload-btn')) return;
+            const btn = document.createElement('button');
+            btn.id = 'shield-reload-btn';
+            btn.type = 'button';
+            btn.className = 'btn btn-primary';
+            btn.textContent = '刷新重试';
+            btn.style.marginTop = '14px';
+            btn.addEventListener('click', () => window.location.reload());
+            const anchor = document.getElementById('shield-detail') || document.getElementById('shield-status');
+            (anchor?.parentElement || shield).appendChild(btn);
+        }
+
         function reportFatalInitError(error, fallbackDetail = '请重启软件后重试') {
             if (window.__appStartupComplete || window.__appStartupFailed) return;
-
-            window.__appStartupFailed = true;
 
             const detail = typeof error === 'string'
                 ? error
                 : (error && error.message) || fallbackDetail;
 
-            if (window.desktop && window.desktop.platform === 'web' && /switchView is not defined/i.test(String(detail || ''))) {
-                console.warn('忽略网页版早期路由点击:', detail);
+            if (isNonFatalStartupMessage(detail)) {
+                console.warn('忽略启动期非致命异常:', detail);
                 return;
             }
 
+            window.__appStartupFailed = true;
             console.error('启动阶段发生异常:', error);
             showShield('初始化失败', detail);
+            ensureShieldReloadButton();
         }
 
         window.addEventListener('error', (event) => {
+            if (isExternalScriptError(event)) {
+                console.warn('忽略外部脚本异常:', event.filename || event.message);
+                return;
+            }
             reportFatalInitError(event.error || event.message, '页面脚本加载失败');
         });
 
         window.addEventListener('unhandledrejection', (event) => {
-            reportFatalInitError(event.reason, '初始化任务执行失败');
+            if (window.__appStartupComplete) return;
+            console.warn('忽略启动期未捕获异步异常:', event.reason);
         });
 
         function getRuntimeCacheApi() {

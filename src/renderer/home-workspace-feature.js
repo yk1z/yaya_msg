@@ -578,14 +578,30 @@
             value.htmlFor = slider.id;
             function sync() {
                 slider.value = String(backgroundSettings.getTransparency());
+                slider.style.setProperty('--range-fill', `${slider.value}%`);
                 value.textContent = `${slider.value}%`;
                 slider.setAttribute('aria-valuetext', `${slider.value}%`);
             }
+            let wheelSaveTimer = null;
             slider.addEventListener('input', () => { backgroundSettings.previewTransparency(slider.value); sync(); });
             slider.addEventListener('change', () => {
                 try { backgroundSettings.saveTransparency(slider.value); }
                 catch (_) { window.showToast?.('保存背景透明度失败，请重试'); }
             });
+            controls.addEventListener('wheel', (event) => {
+                if (!event.deltaY || event.ctrlKey) return;
+                event.preventDefault();
+                const current = Number(slider.value) || 0;
+                const next = Math.max(0, Math.min(100, current + (event.deltaY < 0 ? 2 : -2)));
+                if (next === current) return;
+                backgroundSettings.previewTransparency(next);
+                sync();
+                clearTimeout(wheelSaveTimer);
+                wheelSaveTimer = setTimeout(() => {
+                    try { backgroundSettings.saveTransparency(next); }
+                    catch (_) { window.showToast?.('保存背景透明度失败，请重试'); }
+                }, 180);
+            }, { passive: false });
             new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
             sync();
             controls.append(slider, value);

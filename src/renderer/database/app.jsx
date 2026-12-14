@@ -822,20 +822,20 @@
             const selectedOption = options.find(opt => opt.value === value) || options[0] || { label: t(`加载中${statusDots}`), value: '' };
 
             return (
-                <div className="relative w-full sm:w-auto min-w-[120px]" ref={dropdownRef}>
+                <div className="relative w-full sm:w-auto min-w-[116px]" ref={dropdownRef}>
                     <button
                         onClick={() => setIsOpen(!isOpen)}
-                        className={`w-full px-4 py-3 bg-white hover:bg-white hover:shadow-md rounded-full flex items-center justify-between text-sm text-gray-800 font-medium transition-all duration-200 border border-gray-200 focus:border-pink-300 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-700 dark:hover:bg-gray-700 dark:focus:border-pink-500 ${isOpen ? 'bg-white shadow-md ring-2 ring-pink-100 border-pink-200 dark:ring-pink-900 dark:border-pink-500/40' : ''}`}
+                        className={`db-select-trigger w-full flex items-center justify-between text-sm font-medium transition-colors duration-200 ${isOpen ? 'is-open' : ''}`}
                     >
-                        <span className="flex items-center truncate text-gray-800 dark:text-gray-200">
+                        <span className="flex items-center truncate">
                             {selectedOption.label}
                         </span>
-                        <ChevronDown className={`w-4 h-4 text-gray-600 transition-transform duration-200 dark:text-gray-400 ${isOpen ? 'rotate-180 text-pink-500 dark:text-pink-400' : ''}`} />
+                        <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180 text-pink-500 dark:text-pink-400' : 'opacity-70'}`} />
                     </button>
 
                     {isOpen && (
-                        <div className="absolute top-full left-0 mt-2 w-full min-w-[160px] bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden z-50 p-1 animate-fadeIn dark:bg-gray-800 dark:border-gray-700">
-                            <div className="max-h-64 overflow-y-auto custom-scrollbar">
+                        <div className="db-select-menu absolute top-full left-0 w-full overflow-hidden z-50 animate-fadeIn">
+                            <div className="max-h-56 overflow-y-auto custom-scrollbar space-y-0.5">
                                 {options.map((option) => {
                                     const isSelected = option.value === value;
                                     return (
@@ -845,13 +845,10 @@
                                                 onChange(option.value);
                                                 setIsOpen(false);
                                             }}
-                                            className={`px-4 py-2.5 text-sm rounded-xl cursor-pointer flex items-center justify-between transition-colors mb-0.5 ${isSelected
-                                                ? 'bg-pink-100 text-pink-700 font-semibold dark:bg-pink-900/30 dark:text-pink-300'
-                                                : 'text-gray-800 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-700'
-                                                }`}
+                                            className={`db-select-option flex items-center justify-between ${isSelected ? 'is-selected' : ''}`}
                                         >
                                             <span className="truncate">{option.label}</span>
-                                            {isSelected && <Check className="w-4 h-4 shrink-0" />}
+                                            {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
                                         </div>
                                     );
                                 })}
@@ -1137,8 +1134,9 @@
             );
         };
 
-        const MemberCard = ({ member, onClick }) => {
+        const MemberCard = ({ member, onClick, sortBy }) => {
             const isActive = checkIsActive(member);
+            const showPeriodBadge = sortBy === 'team' && Boolean(member.periodName);
             return (
                 <div
                     className={`db-member-card bg-white rounded-lg shadow-xs hover:shadow-md border p-3 cursor-pointer transition-all duration-200 group flex items-center justify-between hover:bg-gray-50 dark:bg-gray-800 dark:hover:bg-gray-750 ${isActive ? 'border-gray-200 dark:border-gray-700' : 'border-gray-100 bg-gray-50 opacity-80 dark:bg-gray-800/50 dark:border-gray-800'}`}
@@ -1151,7 +1149,11 @@
                                 <span className={`block font-bold text-base leading-tight whitespace-nowrap truncate ${isActive ? 'text-gray-800 dark:text-gray-200' : 'text-gray-500 dark:text-gray-500'}`}>{member.ownerName}</span>
                             </div>
                             <div className="flex items-center space-x-2">
-                                <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${getTeamStyle(member.team)}`}>{member.team}</span>
+                                {showPeriodBadge ? (
+                                    <span className="db-period-badge text-[10px] px-1.5 py-0.5 rounded border font-medium truncate">{member.periodName}</span>
+                                ) : (
+                                    <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${getTeamStyle(member.team)}`}>{member.team}</span>
+                                )}
                             </div>
                         </div>
                     </div>
@@ -1663,7 +1665,7 @@
                             <div className="grid w-full grid-cols-4 gap-3 -mb-px">
                                 <button
                                     onClick={() => setActiveTab('members')}
-                                    className={`w-full pb-3 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'members'
+                                    className={`w-full pb-2.5 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'members'
                                         ? 'border-pink-500 text-pink-600 dark:text-pink-400'
                                         : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300'
                                         }`}
@@ -1675,7 +1677,7 @@
                                 </button>
                                 <button
                                     onClick={() => setActiveTab('elections')}
-                                    className={`w-full pb-3 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'elections'
+                                    className={`w-full pb-2.5 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'elections'
                                         ? 'border-pink-500 text-pink-600 dark:text-pink-400'
                                         : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300'
                                         }`}
@@ -1687,7 +1689,7 @@
                                 </button>
                                 <button
                                     onClick={() => setActiveTab('stages')}
-                                    className={`w-full pb-3 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'stages'
+                                    className={`w-full pb-2.5 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'stages'
                                         ? 'border-pink-500 text-pink-600 dark:text-pink-400'
                                         : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300'
                                         }`}
@@ -1699,7 +1701,7 @@
                                 </button>
                                 <button
                                     onClick={() => setActiveTab('albums')}
-                                    className={`w-full pb-3 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'albums'
+                                    className={`w-full pb-2.5 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'albums'
                                         ? 'border-pink-500 text-pink-600 dark:text-pink-400'
                                         : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300'
                                         }`}
@@ -1714,7 +1716,7 @@
                         </div>
                     </header>
 
-                    <main className="db-page-shell flex-1 mx-auto px-4 sm:px-6 lg:px-8 py-4 w-full">
+                    <main className="db-page-shell flex-1 mx-auto px-4 sm:px-6 lg:px-8 py-2 w-full">
                         {activeTab === 'members' && (
                             <div className="animate-fadeIn">
                                 {datasetStatus.members.status === 'loading' && members.length === 0 && (
@@ -1733,29 +1735,29 @@
                                 )}
                                 {(members.length > 0 || (datasetStatus.members.status !== 'loading' && datasetStatus.members.status !== 'error')) && (
                                     <>
-                                        <div className="bg-white rounded-xl shadow-xs border border-gray-200 p-4 mb-6 space-y-4 transition-colors duration-300 dark:bg-gray-900 dark:border-gray-800">
-                                            <div className="flex flex-col lg:flex-row gap-4">
+                                        <div className="db-toolbar transition-colors duration-300">
+                                            <div className="db-toolbar-row flex flex-col lg:flex-row gap-2.5">
                                                 <div className="flex-1 relative group">
                                                     <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none z-10">
-                                                        <Search className="h-5 w-5 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-300 dark:text-gray-500" />
+                                                        <Search className="h-4 w-4 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-200 dark:text-gray-500" />
                                                     </div>
                                                     <input
                                                         type="text"
                                                         placeholder={t(`搜索成员姓名、拼音、首字母或期数${statusDots}`)}
-                                                        className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
+                                                        className="db-search-input w-full"
                                                         value={searchTerm}
                                                         onChange={(e) => setSearchTerm(e.target.value)}
                                                     />
                                                 </div>
-                                                <div className="flex flex-col sm:flex-row gap-2">
+                                                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                                                     <CustomSelect options={groupOptions} value={selectedGroup} onChange={setSelectedGroup} />
-                                                    <div className="bg-gray-100 p-1 rounded-full flex sm:w-auto w-full dark:bg-gray-800">
-                                                        <button onClick={() => setSortBy('period')} className={`flex-1 sm:flex-none px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-all duration-200 ${sortBy === 'period' ? 'bg-white shadow text-pink-600 dark:bg-gray-700 dark:text-pink-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}>{t('按期数')}</button>
-                                                        <button onClick={() => setSortBy('team')} className={`flex-1 sm:flex-none px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-all duration-200 ${sortBy === 'team' ? 'bg-white shadow text-pink-600 dark:bg-gray-700 dark:text-pink-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}>{t('按队伍')}</button>
+                                                    <div className="db-segmented flex sm:w-auto w-full">
+                                                        <button onClick={() => setSortBy('period')} className={`db-segmented-btn flex-1 sm:flex-none ${sortBy === 'period' ? 'is-active' : ''}`}>{t('按期数')}</button>
+                                                        <button onClick={() => setSortBy('team')} className={`db-segmented-btn flex-1 sm:flex-none ${sortBy === 'team' ? 'is-active' : ''}`}>{t('按队伍')}</button>
                                                     </div>
-                                                    <div className="bg-gray-100 p-1 rounded-full flex sm:w-auto w-full dark:bg-gray-800">
-                                                        <button onClick={() => setStatusFilter('ALL')} className={`flex-1 sm:flex-none px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-all duration-200 ${statusFilter === 'ALL' ? 'bg-white shadow text-pink-600 dark:bg-gray-700 dark:text-pink-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}>{t('全部')}</button>
-                                                        <button onClick={() => setStatusFilter('ACTIVE')} className={`flex-1 sm:flex-none px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-all duration-200 ${statusFilter === 'ACTIVE' ? 'bg-white shadow text-green-600 dark:bg-gray-700 dark:text-green-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}>{t('只看在团')}</button>
+                                                    <div className="db-segmented flex sm:w-auto w-full">
+                                                        <button onClick={() => setStatusFilter('ALL')} className={`db-segmented-btn flex-1 sm:flex-none ${statusFilter === 'ALL' ? 'is-active' : ''}`}>{t('全部')}</button>
+                                                        <button onClick={() => setStatusFilter('ACTIVE')} className={`db-segmented-btn flex-1 sm:flex-none ${statusFilter === 'ACTIVE' ? 'is-active-green' : ''}`}>{t('只看在团')}</button>
                                                     </div>
                                                 </div>
                                             </div>
@@ -1781,7 +1783,7 @@
                                                             </h3>
                                                             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3">
                                                                 {subGroupData.members.map((member, memberIndex) => (
-                                                                    <MemberCard key={member.id || `${member.groupName || ''}-${member.team || ''}-${member.ownerName || ''}-${memberIndex}`} member={member} onClick={setSelectedMember} />
+                                                                    <MemberCard key={member.id || `${member.groupName || ''}-${member.team || ''}-${member.ownerName || ''}-${memberIndex}`} member={member} sortBy={sortBy} onClick={setSelectedMember} />
                                                                 ))}
                                                             </div>
                                                         </div>
@@ -1818,16 +1820,16 @@
                                     />
                                 ) : (
                                     <>
-                                <div className="bg-white rounded-xl shadow-xs border border-gray-200 p-4 mb-6 space-y-4 transition-colors duration-300 dark:bg-gray-900 dark:border-gray-800">
-                                    <div className="flex flex-col sm:flex-row gap-4">
+                                <div className="db-toolbar transition-colors duration-300">
+                                    <div className="db-toolbar-row flex flex-col sm:flex-row gap-2.5">
                                         <div className="flex-1 relative group">
                                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none z-10">
-                                                <Search className="h-5 w-5 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-300 dark:text-gray-500" />
+                                                <Search className="h-4 w-4 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-200 dark:text-gray-500" />
                                             </div>
                                             <input
                                                 type="text"
                                                 placeholder={t(`搜索成员姓名、拼音或首字母${statusDots}`)}
-                                                className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
+                                                className="db-search-input w-full"
                                                 value={electionSearch}
                                                 onChange={(e) => setElectionSearch(e.target.value)}
                                             />
@@ -1906,16 +1908,16 @@
                                     />
                                 ) : (
                                     <>
-                                <div className="bg-white rounded-xl shadow-xs border border-gray-200 p-4 mb-6 space-y-4 transition-colors duration-300 dark:bg-gray-900 dark:border-gray-800">
-                                    <div className="flex flex-col lg:flex-row gap-4">
+                                <div className="db-toolbar transition-colors duration-300">
+                                    <div className="db-toolbar-row flex flex-col lg:flex-row gap-2.5">
                                         <div className="flex-1 relative group">
                                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none z-10">
-                                                <Search className="h-5 w-5 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-300 dark:text-gray-500" />
+                                                <Search className="h-4 w-4 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-200 dark:text-gray-500" />
                                             </div>
                                             <input
                                                 type="text"
                                                 placeholder={t(`搜索公演名称、拼音或首字母${statusDots}`)}
-                                                className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
+                                                className="db-search-input w-full"
                                                 value={stageSearch}
                                                 onChange={(e) => setStageSearch(e.target.value)}
                                             />
@@ -1974,16 +1976,16 @@
                                     />
                                 ) : (
                                     <>
-                                <div className="bg-white rounded-xl shadow-xs border border-gray-200 p-4 mb-6 space-y-4 transition-colors duration-300 dark:bg-gray-900 dark:border-gray-800">
-                                    <div className="flex flex-col lg:flex-row gap-4">
+                                <div className="db-toolbar transition-colors duration-300 space-y-2.5">
+                                    <div className="db-toolbar-row flex flex-col lg:flex-row gap-2.5">
                                         <div className="flex-1 relative group">
                                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none z-10">
-                                                <Search className="h-5 w-5 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-300 dark:text-gray-500" />
+                                                <Search className="h-4 w-4 text-gray-400 group-focus-within:text-pink-500 transition-colors duration-200 dark:text-gray-500" />
                                             </div>
                                             <input
                                                 type="text"
                                                 placeholder={t(`搜索专辑、歌曲、拼音或首字母${statusDots}`)}
-                                                className="w-full pl-10 pr-4 py-3 bg-gray-100 border-transparent text-gray-900 rounded-full focus:bg-white focus:ring-2 focus:ring-pink-300 focus:border-transparent focus:shadow-md outline-hidden transition-all duration-300 ease-in-out placeholder-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 dark:focus:bg-gray-750 dark:focus:ring-pink-500"
+                                                className="db-search-input w-full"
                                                 value={albumSearch}
                                                 onChange={(e) => setAlbumSearch(e.target.value)}
                                             />

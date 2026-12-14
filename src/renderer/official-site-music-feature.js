@@ -7,7 +7,7 @@
     const DATA_BASE_URL = 'https://data.gnz.hk';
     const MUSIC_COVER_CACHE_WIDTH = 160;
     const MUSIC_COVER_CACHE_CONCURRENCY = 4;
-    const WEB_MUSIC_COVER_CACHE_NAME = 'yaya-music-covers-v1';
+    const WEB_MUSIC_COVER_CACHE_NAME = 'yaya-music-covers-v6';
     const MUSIC_LYRICS_BASE_URL = `${DATA_BASE_URL}/lyrics`;
     const MUSIC_LYRICS_INDEX_URL = `${DATA_BASE_URL}/lyrics-index.json`;
     const R2_MUSIC_PUBLIC_ORIGIN = 'https://gnz.hk';
@@ -27,7 +27,7 @@
     const DEFAULT_MUSIC_VOLUME = 0.43;
     const ALBUM_COVER_ELEMENT_CACHE_LIMIT = 320;
     const ALBUM_COVER_IMAGE_SELECTOR = '.official-site-music-album-cover img, .official-site-music-album-detail-cover img';
-    const TRACK_ROW_HEIGHT = 62;
+    const TRACK_ROW_HEIGHT = 52;
     const TRACK_ROW_OVERSCAN = 6;
     const QUEUE_ROW_HEIGHT = 53;
     const QUEUE_ROW_OVERSCAN = 5;
@@ -285,27 +285,22 @@
         if (!('caches' in window) || typeof window.fetch !== 'function') return '';
         const cache = await window.caches.open(WEB_MUSIC_COVER_CACHE_NAME);
         const cachedResponse = await cache.match(remoteUrl, { ignoreVary: true });
-        if (cachedResponse) {
+        if (cachedResponse && cachedResponse.ok && cachedResponse.type !== 'opaque'
+            && /^image\//i.test(String(cachedResponse.headers.get('content-type') || ''))) {
             document.documentElement.dataset.musicCoverCache = 'ready';
             return remoteUrl;
         }
-
-        let response;
-        try {
-            response = await window.fetch(remoteUrl, {
-                mode: 'cors',
-                credentials: 'omit',
-                cache: 'force-cache'
-            });
-        } catch (corsError) {
-            window.YayaRendererUtils.reportIgnoredError(corsError, 'src/renderer/official-site-music-feature.js');
-            response = await window.fetch(remoteUrl, {
-                mode: 'no-cors',
-                credentials: 'omit',
-                cache: 'force-cache'
-            });
+        if (cachedResponse) {
+            await cache.delete(remoteUrl).catch(() => {});
         }
-        if (!response || (!response.ok && response.type !== 'opaque')) return '';
+
+        const response = await window.fetch(remoteUrl, {
+            mode: 'cors',
+            credentials: 'omit',
+            cache: 'force-cache'
+        });
+        const contentType = String(response?.headers?.get('content-type') || '');
+        if (!response || !response.ok || response.type === 'opaque' || !/^image\//i.test(contentType)) return '';
         await cache.put(remoteUrl, response.clone());
         document.documentElement.dataset.musicCoverCache = 'ready';
         return remoteUrl;
@@ -2127,8 +2122,8 @@
         } catch (_) { window.YayaRendererUtils.reportIgnoredError(_, 'src/renderer/official-site-music-feature.js'); }
     }
 
-    function setupOfficialSiteMediaSession() {
-        if (!supportsOfficialSiteMediaSession() || state.mediaSessionBound) return;
+    function setupOfficialSiteMediaSession(force = false) {
+        if (!supportsOfficialSiteMediaSession() || (state.mediaSessionBound && !force)) return;
         state.mediaSessionBound = true;
         const handlers = {
             play: () => {
@@ -2145,7 +2140,12 @@
                 $('official-site-music-audio')?.pause();
             },
             previoustrack: () => playOfficialSitePrevious(),
-            nexttrack: () => playOfficialSiteNext()
+            nexttrack: () => playOfficialSiteNext(),
+            seekbackward: null,
+            seekforward: null,
+            seekto: (details) => {
+                if (typeof details?.seekTime === 'number') seekOfficialSiteMusic(details.seekTime);
+            }
         };
         Object.entries(handlers).forEach(([action, handler]) => {
             try {
@@ -2172,7 +2172,7 @@
         return Math.max(0, Math.min(duration, state.progressAnchorTime + elapsed * rate));
     }
 
-    function updatePlayerProgress(syncLyrics = true, displayTime = null) {
+    function updatePlayerProgress(syncLyrics = true, displayTime = null, updateMediaSession = true) {
         const audio = $('official-site-music-audio');
         const progress = $('official-site-music-progress');
         const current = $('official-site-music-time-current');
@@ -2193,10 +2193,12 @@
         if (current && current.textContent !== formatDuration(visualTime)) current.textContent = formatDuration(visualTime);
         const endTime = desktopLyrics ? '-' + formatDuration(audioDuration - visualTime) : formatDuration(audioDuration);
         if (duration && duration.textContent !== endTime) duration.textContent = endTime;
-        if (syncLyrics) {
+        if (syncLyrics && !audio.seeking) {
             syncOfficialSiteMusicLyrics(audio.currentTime);
         }
-        updateOfficialSiteMediaSessionPosition();
+        if (updateMediaSession) {
+            updateOfficialSiteMediaSessionPosition();
+        }
     }
 
     function stopOfficialSiteProgressAnimation() {
@@ -2214,13 +2216,25 @@
         const audio = $('official-site-music-audio');
         stopOfficialSiteProgressAnimation();
         if (!audio || audio.paused || audio.ended || !isOfficialSiteMusicVisible()) return;
-        const tick = () => {
+        const fill = $('official-site-music-progress-fill');
+        let lastTextSyncAt = 0;
+        const tick = (now) => {
             if (audio.paused || audio.ended || !isOfficialSiteMusicVisible()) {
                 state.progressAnimationFrame = null;
                 return;
             }
-            updatePlayerProgress(false, getOfficialSiteProgressDisplayTime());
-            if (desktopLyrics && state.lyricsVisible) syncOfficialSiteMusicLyrics(audio.currentTime);
+            if (!document.hidden) {
+                const displayTime = getOfficialSiteProgressDisplayTime();
+                const audioDuration = Number.isFinite(audio.duration) ? audio.duration : 0;
+                if (fill && audioDuration > 0) {
+                    fill.style.setProperty('--progress-scale', String(Math.max(0, Math.min(1, displayTime / audioDuration))));
+                }
+                if (now - lastTextSyncAt >= 200) {
+                    lastTextSyncAt = now;
+                    updatePlayerProgress(false, displayTime, false);
+                }
+                if (desktopLyrics && state.lyricsVisible && !audio.seeking) syncOfficialSiteMusicLyrics(audio.currentTime);
+            }
             state.progressAnimationFrame = requestAnimationFrame(tick);
         };
         state.progressAnimationFrame = requestAnimationFrame(tick);
@@ -2414,6 +2428,7 @@
 
     function resetLyricScroll() {
         state.lyricsUserScrolling = false;
+        $('official-site-music-lyrics-scroll')?.classList.remove('is-user-scrolling');
         if (state.lyricsScrollResumeTimer) {
             clearTimeout(state.lyricsScrollResumeTimer);
             state.lyricsScrollResumeTimer = null;
@@ -2423,12 +2438,14 @@
     function handleOfficialSiteLyricsUserScroll() {
         desktopLyrics?.cancelReturn();
         state.lyricsUserScrolling = true;
+        $('official-site-music-lyrics-scroll')?.classList.add('is-user-scrolling');
         if (state.lyricsScrollResumeTimer) {
             clearTimeout(state.lyricsScrollResumeTimer);
         }
         state.lyricsScrollResumeTimer = setTimeout(() => {
             state.lyricsUserScrolling = false;
             state.lyricsScrollResumeTimer = null;
+            $('official-site-music-lyrics-scroll')?.classList.remove('is-user-scrolling');
             if (!state.lyricsVisible) return;
             syncOfficialSiteMusicLyrics($('official-site-music-audio')?.currentTime || 0, true, true);
         }, 2000);
@@ -2449,7 +2466,10 @@
         const entry = state.currentLyrics[index];
         const audio = $('official-site-music-audio');
         if (!entry || !audio) return;
-        const target = Math.max(entry.time - state.lyricLeadMs / 1000, 0);
+        const target = Math.max(entry.time - state.lyricLeadMs / 1000 + 0.02, 0);
+        if (document.activeElement?.classList?.contains('music-lyric-line')) {
+            document.activeElement.blur();
+        }
         resetLyricScroll();
         audio.currentTime = target;
         syncOfficialSiteMusicLyrics(target, true, true);
@@ -2620,7 +2640,7 @@
     }
 
     function initDesktopLyrics() {
-        if (!window.desktop?.platform || isOfficialSiteMusicWebRuntime() || window.desktop.isRoomWindow || window.desktop.isLiveWindow) return;
+        if (!window.desktop?.platform || window.desktop.isRoomWindow || window.desktop.isLiveWindow) return;
         const panel = $('official-site-music-lyrics-panel');
         const scroll = $('official-site-music-lyrics-scroll');
         const audio = $('official-site-music-audio');
@@ -2635,16 +2655,18 @@
                 <div class="desktop-lyric-subtitle"><span data-artist></span><span data-album></span></div>
                 <div class="desktop-lyric-deck">
                     <div class="desktop-lyric-actions"></div>
+                    <div class="desktop-lyric-right-actions">
+                        <button type="button" data-adjust title="歌词校准" aria-label="歌词校准" aria-expanded="false" aria-controls="desktop-lyric-offset" disabled><svg class="desktop-lyric-adjust-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4.5" fill="none" stroke="currentColor" stroke-width="1.65"/><text x="12" y="12.6" text-anchor="middle" dominant-baseline="central" fill="currentColor" font-size="12" font-weight="700">校</text></svg></button>
+                        <div id="desktop-lyric-offset" hidden>
+                            <div><button type="button" data-step="-100" aria-label="延后0.1秒" title="延后0.1秒">−</button><output></output><button type="button" data-step="100" aria-label="提前0.1秒" title="提前0.1秒">+</button></div>
+                        </div>
+                    </div>
                 </div>
             </section>
             <div class="desktop-lyric-tools">
                 <button type="button" data-collapse title="收起歌词" aria-label="收起歌词">
                     <svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
                 </button>
-                <button type="button" data-adjust aria-label="歌词校准" aria-expanded="false" aria-controls="desktop-lyric-offset" disabled>校准</button>
-                <div id="desktop-lyric-offset" hidden>
-                    <div><button type="button" data-step="-100" aria-label="延后0.1秒" title="延后0.1秒">−</button><output></output><button type="button" data-step="100" aria-label="提前0.1秒" title="提前0.1秒">+</button></div>
-                </div>
             </div>`);
 
         const timeline = document.createElement('div');
@@ -2658,6 +2680,7 @@
         const image = album.querySelector('img');
         const deck = album.querySelector('.desktop-lyric-deck');
         const actions = deck.querySelector('.desktop-lyric-actions');
+        const rightActions = deck.querySelector('.desktop-lyric-right-actions');
         const playMode = $('official-site-music-play-mode-btn');
         const favorite = $('official-site-music-favorite-btn');
         const controls = timeline.parentElement;
@@ -2672,7 +2695,8 @@
             if (state.lyricsVisible) {
                 deck.prepend(timeline);
                 actions.append(volume, playMode);
-                deck.append(transport, favorite);
+                rightActions.append(favorite);
+                deck.append(transport, rightActions);
                 updatePlayerProgress(false);
             } else {
                 options.prepend(favorite, playMode);
@@ -2681,7 +2705,7 @@
             }
         }
         const tools = panel.querySelector('.desktop-lyric-tools');
-        const adjust = tools.querySelector('[data-adjust]');
+        const adjust = rightActions.querySelector('[data-adjust]');
         const popup = $('desktop-lyric-offset');
         const storageKey = 'yaya_music_lyric_leads_ms_v1';
         let offsets;
@@ -2714,13 +2738,13 @@
         function glideToLine(target) {
             const from = scroll.scrollTop;
             const distance = target - from;
-            const duration = Math.min(720, 380 + Math.abs(distance) / scroll.clientHeight * 90);
+            const duration = Math.min(820, 480 + Math.abs(distance) / scroll.clientHeight * 120);
             const start = performance.now();
             const step = now => {
                 returnFrame = null;
                 if (state.lyricsUserScrolling || !state.lyricsVisible || !scroll.clientHeight) return;
                 const t = Math.min(1, Math.max(0, now - start) / duration);
-                const eased = 1 - (1 - t) ** 4;
+                const eased = t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
                 scroll.scrollTop = from + distance * eased;
                 if (t < 1) returnFrame = requestAnimationFrame(step);
             };
@@ -2734,17 +2758,32 @@
         function follow(lines, range, target, instant, resume) {
             if (!state.lyricsVisible || !scroll.clientHeight) return;
             const distance = target - scroll.scrollTop;
-            if (!instant && !reduceMotion.matches && (resume || returnFrame !== null)) {
-                stopFlow();
-                if (Math.abs(distance) >= 1) glideToLine(target);
-                return;
-            }
-            if (instant || reduceMotion.matches || Math.abs(distance) > scroll.clientHeight * .65) {
+            const isMobileWeb = isOfficialSiteMusicWebRuntime()
+                && (document.documentElement.classList.contains('web-mobile-device') || window.innerWidth <= 720);
+            if (instant || reduceMotion.matches) {
                 stopFlow();
                 scroll.scrollTop = target;
                 return;
             }
             if (Math.abs(distance) < 1) return;
+            if (isMobileWeb) {
+                stopFlow();
+                if (Math.abs(distance) > scroll.clientHeight * 1.5) {
+                    scroll.scrollTop = target;
+                    return;
+                }
+                glideToLine(target);
+                return;
+            }
+            if (Math.abs(distance) > scroll.clientHeight * 0.65 || returnFrame !== null) {
+                stopFlow();
+                if (typeof scroll.scrollTo === 'function') {
+                    scroll.scrollTo({ top: target, behavior: 'smooth' });
+                } else {
+                    glideToLine(target);
+                }
+                return;
+            }
             const top = Math.min(target, scroll.scrollTop);
             const bottom = Math.max(target, scroll.scrollTop) + scroll.clientHeight;
             let first = range.start;
@@ -2752,15 +2791,26 @@
             while (first > 0 && lines[first].offsetTop > top) first--;
             while (last + 1 < lines.length && lines[last].offsetTop < bottom) last++;
             const visible = Array.prototype.slice.call(lines, first, last + 1);
-            const positions = visible.map(line => line.getBoundingClientRect().top);
-            stopFlow();
-            scroll.scrollTop = target;
-            const offsets = visible.map((line, i) => positions[i] - line.getBoundingClientRect().top);
+            let offsets;
+            if (motions.size > 0) {
+                const positions = visible.map(line => line.getBoundingClientRect().top);
+                stopFlow();
+                scroll.scrollTop = target;
+                offsets = visible.map((line, i) => positions[i] - line.getBoundingClientRect().top);
+            } else {
+                const prevScrollTop = scroll.scrollTop;
+                stopFlow();
+                scroll.scrollTop = target;
+                const delta = scroll.scrollTop - prevScrollTop;
+                if (Math.abs(delta) < 1) return;
+                offsets = visible.map(() => delta);
+            }
+            const flowDuration = Math.min(680, 460 + Math.abs(distance) / scroll.clientHeight * 120);
             visible.forEach((line, i) => {
                 const rank = distance > 0 ? first + i - range.end : range.start - first - i;
                 const frames = { translate: ['0 ' + offsets[i] + 'px', '0 0'] };
                 const motion = line.animate(frames, {
-                    duration: 440, delay: Math.min(5, Math.max(0, rank)) * 18,
+                    duration: flowDuration, delay: Math.min(5, Math.max(0, rank)) * 18,
                     easing: 'cubic-bezier(.22, .75, .25, 1)', fill: 'backwards'
                 });
                 motions.add(motion);
@@ -3551,7 +3601,9 @@
 
     function renderSortHeader(key, label) {
         const isActive = state.sortKey === key;
-        const mark = isActive ? (state.sortDirection === 'asc' ? '↑' : '↓') : '';
+        const mark = isActive
+            ? `<svg class="official-site-music-sort-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="${state.sortDirection === 'asc' ? 'M4.5 9.8L8 6.2l3.5 3.6' : 'M4.5 6.2L8 9.8l3.5-3.6'}"/></svg>`
+            : '';
         return `<button type="button" class="official-site-music-sort${isActive ? ' is-active' : ''}"
             onclick="sortOfficialSiteMusic('${key}')">${escapeHtml(label)}<span>${mark}</span></button>`;
     }
@@ -3831,7 +3883,7 @@
         updateRangeFill($('official-site-music-progress'), (nextTime / audio.duration) * 100 || 0);
         if (desktopLyrics && state.lyricsVisible) {
             resetLyricScroll();
-            syncOfficialSiteMusicLyrics(nextTime, true);
+            syncOfficialSiteMusicLyrics(nextTime, true, true);
         }
         updatePlayerProgress();
         updateOfficialSiteMediaSessionPosition();
@@ -4181,12 +4233,14 @@
         if (audio.volume > 0) state.previousVolume = audio.volume;
         audio.addEventListener('play', () => {
             state.suspendedPlaybackIntent = false;
+            setupOfficialSiteMediaSession(true);
             syncOfficialSiteProgressAnchor();
             updatePlayerButton();
             startOfficialSiteProgressAnimation();
             saveOfficialSiteMusicPlayerState({ wasPlaying: true });
         });
         audio.addEventListener('playing', () => {
+            setupOfficialSiteMediaSession(true);
             syncOfficialSiteProgressAnchor();
             startOfficialSiteProgressAnimation();
             updateOfficialSiteMediaSessionPlaybackState();
@@ -4204,6 +4258,7 @@
             }
         });
         audio.addEventListener('loadedmetadata', () => {
+            setupOfficialSiteMediaSession(true);
             syncOfficialSiteProgressAnchor();
             updatePlayerProgress();
             updateCurrentTrackDurationFromAudio();
@@ -4271,7 +4326,7 @@
             });
         }
         if (volumeBar) {
-            const wheelTarget = isOfficialSiteMusicWebRuntime() ? volumeBar : volumeBar.closest('.official-site-music-volume') || volumeBar;
+            const wheelTarget = volumeBar.closest('.official-site-music-volume') || volumeBar;
             wheelTarget.addEventListener('wheel', (event) => {
                 if (!event.deltaY || event.ctrlKey) return;
                 event.preventDefault();

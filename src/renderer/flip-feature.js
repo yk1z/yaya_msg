@@ -320,7 +320,11 @@
         }
 
         function updateFlipSevenDayCountdowns() {
-            if (typeof document !== 'undefined' && document.hidden) return;
+            if (typeof document !== 'undefined') {
+                if (document.hidden) return;
+                const flipView = document.getElementById('view-flip');
+                if (flipView && flipView.style.display === 'none') return;
+            }
             const nodes = document.querySelectorAll('.flip-seven-day-countdown[data-expire-at]');
             if (!nodes.length) {
                 if (flipCountdownTimer) {
@@ -345,6 +349,9 @@
                 flipVisibilityBound = true;
                 document.addEventListener('visibilitychange', () => {
                     if (!document.hidden && flipCountdownTimer) updateFlipSevenDayCountdowns();
+                });
+                window.addEventListener('yaya:view-changed', () => {
+                    if (flipCountdownTimer) updateFlipSevenDayCountdowns();
                 });
             }
             updateFlipSevenDayCountdowns();

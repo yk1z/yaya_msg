@@ -826,6 +826,30 @@ async function openMessageDataFolder() {
     }
 }
 
+async function openDownloadLocation(payload = {}) {
+    try {
+        const targetFile = String(payload?.filePath || '').trim();
+        if (targetFile && fs.existsSync(targetFile)) {
+            shell.showItemInFolder(targetFile);
+            return { success: true, path: targetFile };
+        }
+        const candidates = [
+            targetFile ? path.dirname(targetFile) : '',
+            String(payload?.savePath || '').trim(),
+            app.getPath('downloads')
+        ].filter(Boolean);
+        const folder = candidates.find(dir => fs.existsSync(dir)) || app.getPath('downloads');
+        fs.mkdirSync(folder, { recursive: true });
+        const result = await shell.openPath(folder);
+        if (result) {
+            return { success: false, msg: result };
+        }
+        return { success: true, path: folder };
+    } catch (error) {
+        return { success: false, msg: error.message };
+    }
+}
+
 async function checkIpInfo() {
     try {
         const response = await axios.get('http://ip-api.com/json/?lang=zh-CN', { timeout: 5000 });
@@ -1164,6 +1188,7 @@ module.exports = {
     abortMediaDownload,
     openDirectoryDialog,
     openMessageDataFolder,
+    openDownloadLocation,
     fetchRemoteImageDataUrl,
     createCachedImageThumbnail,
     checkIpInfo,

@@ -65,6 +65,7 @@ function registerSystemIpc() {
     handleDesktop(ipcMain, 'download-app-update', () => updater.download());
     handleDesktop(ipcMain, 'open-app-update-installer', () => installer.install(updater.getDownloadedInfo()));
     handleDesktop(ipcMain, 'open-message-data-folder', () => systemService.openMessageDataFolder());
+    handleDesktop(ipcMain, 'open-download-location', (_event, payload) => systemService.openDownloadLocation(payload));
     handleDesktop(ipcMain, 'fetch-remote-image-data-url', (event, payload) => systemService.fetchRemoteImageDataUrl(payload));
     handleDesktop(ipcMain, 'cache-image-thumbnail', (event, payload) => systemService.createCachedImageThumbnail(payload));
     handleDesktop(ipcMain, 'show-system-notification', (event, payload) => systemService.showSystemNotification(payload, getMainWindow()));

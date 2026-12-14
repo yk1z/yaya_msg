@@ -50,6 +50,7 @@ const invokeChannels = new Set([
     'message-index-summary',
     'message-index-sync',
     'open-app-update-installer',
+    'open-download-location',
     'open-external-player',
     'open-live-window',
     'open-message-data-folder',

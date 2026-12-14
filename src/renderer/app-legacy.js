@@ -376,14 +376,21 @@
                         mainBtn.style.opacity = '1';
                     }
                 }
+                if (!failed) {
+                    window.YayaDownloadManager?.recordCanceledTask?.(taskEl);
+                }
                 taskEl.style.transition = 'all 0.3s ease';
                 taskEl.style.opacity = '0';
                 taskEl.style.transform = 'scale(0.9)';
                 setTimeout(() => {
                     taskEl.remove();
-                    const downloadList = document.getElementById('downloadList');
-                    if (downloadList && downloadList.children.length === 0) {
-                        downloadList.innerHTML = '<div style="text-align: center; color: var(--text-sub); font-size: 11px; padding: 10px;">暂无下载任务</div>';
+                    if (window.YayaDownloadManager?.sync) {
+                        window.YayaDownloadManager.sync();
+                    } else {
+                        const downloadList = document.getElementById('downloadList');
+                        if (downloadList && downloadList.children.length === 0) {
+                            downloadList.innerHTML = '<div class="downloads-empty-state">暂无正在下载的任务</div>';
+                        }
                     }
                 }, 300);
             }

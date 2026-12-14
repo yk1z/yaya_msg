@@ -289,7 +289,7 @@
             && matchesSearch(item.starInfo, keyword));
         if (!events.length) {
             const initialLoading = state.loading && !state.loaded;
-            updateListMarkup(list, `<div class="netface-empty">${initialLoading ? '<span class="netface-empty-icon">◌</span>' : ''}<strong>${initialLoading ? '正在获取云握手场次' : state.stale ? '暂时无法获取场次' : state.filter === 'mine' ? '还没有预约' : '暂无云握手场次'}</strong><p>${state.stale ? '请点击刷新重试。' : '活动开放后，可在这里选择成员并预约。'}</p></div>`);
+            updateListMarkup(list, `<div class="netface-empty">${initialLoading ? '<span class="netface-empty-icon">◌</span>' : ''}<strong>${initialLoading ? '正在获取云握手场次' : state.stale ? '暂时无法获取场次' : state.filter === 'mine' ? '暂无预约' : '暂无云握手场次'}</strong>${state.stale ? '<p>请点击刷新重试。</p>' : ''}</div>`);
             return;
         }
         const membersById = new Map();
