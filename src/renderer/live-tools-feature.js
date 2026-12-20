@@ -1384,7 +1384,7 @@
                 const customSavePath = readStringSetting('yaya_path_clip', '');
 
                 ipcRenderer.send('start-record', {
-                    url: art.option.url,
+                    url: String(art.option.url || '').replace(/^ws:\/\/127\.0\.0\.1:(\d+)\/live\/(live_[a-f0-9]+\.flv)$/, 'http://127.0.0.1:$1/live/$2'),
                     taskId: currentRecordTaskId,
                     savePath: customSavePath,
                     fileName: currentRecordFileName

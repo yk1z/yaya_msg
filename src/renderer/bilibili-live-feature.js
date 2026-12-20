@@ -827,7 +827,13 @@
                 autoplay: true,
                 hotkey: false,
                 theme: '#FF8EBF',
-                fullscreen: true,
+                playsInline: true,
+                moreVideoAttr: {
+                    playsinline: '',
+                    'webkit-playsinline': 'true',
+                    'x5-playsinline': 'true'
+                },
+                fullscreen: !(window.desktop?.platform === 'web' && /iPhone|iPod/i.test(String(navigator.userAgent || ''))),
                 fullscreenWeb: true,
                 setting: true,
                 settings: [{

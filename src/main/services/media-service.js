@@ -1285,7 +1285,14 @@ function requestLiveRecordStop(event, task, reason = 'manual') {
     if (!task || task.stopRequested || task.finalizing) return;
     task.stopRequested = true;
     task.stopReason = reason;
-    stopCommand(task.command, 'SIGINT');
+    const input = task.command?.ffmpegProc?.stdin;
+    if (process.platform === 'win32' && input?.writable) {
+        const command = task.command;
+        input.once('error', () => stopCommand(command, 'SIGINT'));
+        input.end('q');
+    } else {
+        stopCommand(task.command, 'SIGINT');
+    }
     task.forceStopTimer = setTimeout(() => {
         if (recordCommands.get(task.taskId) !== task || task.finalizing) return;
         stopCommand(task.command, 'SIGKILL');

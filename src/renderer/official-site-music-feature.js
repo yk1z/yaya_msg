@@ -5,9 +5,6 @@
     const OFFICIAL_SITE_ORIGIN = 'https://www.snh48.com';
     const OFFICIAL_SITE_SCRIPT_BASE = `${OFFICIAL_SITE_ORIGIN}/js`;
     const DATA_BASE_URL = 'https://data.gnz.hk';
-    const MUSIC_COVER_CACHE_WIDTH = 160;
-    const MUSIC_COVER_CACHE_CONCURRENCY = 4;
-    const WEB_MUSIC_COVER_CACHE_NAME = 'yaya-music-covers-v6';
     const MUSIC_LYRICS_BASE_URL = `${DATA_BASE_URL}/lyrics`;
     const MUSIC_LYRICS_INDEX_URL = `${DATA_BASE_URL}/lyrics-index.json`;
     const R2_MUSIC_PUBLIC_ORIGIN = 'https://gnz.hk';
@@ -25,8 +22,6 @@
     const MINI_PLAYER_POSITION_KEY = 'yaya_desktop_music_mini_player_top';
     const TRACKS_CACHE_TTL = 24 * 60 * 60 * 1000;
     const DEFAULT_MUSIC_VOLUME = 0.43;
-    const ALBUM_COVER_ELEMENT_CACHE_LIMIT = 320;
-    const ALBUM_COVER_IMAGE_SELECTOR = '.official-site-music-album-cover img, .official-site-music-album-detail-cover img';
     const TRACK_ROW_HEIGHT = 52;
     const TRACK_ROW_OVERSCAN = 6;
     const QUEUE_ROW_HEIGHT = 53;
@@ -38,7 +33,7 @@
     let queueWindow = null;
     let desktopMiniPlayer = null;
     let desktopLyrics = null;
-    const albumCoverElementCache = new Map();
+    let musicCoverObserver = null;
     let activeR2MusicPublicOrigin = R2_MUSIC_PUBLIC_ORIGIN;
     const GROUPS = [
         { key: 'SNH', label: 'SNH48', script: 'json_data_snh.js', listVar: 'ix_mp3list_snh', recordsVar: 'records_snh', songsVar: 'ix_songs_snh' },
@@ -133,10 +128,6 @@
         durationCache: new Map(),
         coverRequestId: 0,
         playbackRequestId: 0,
-        coverCachePromises: new Map(),
-        coverCacheUrls: new Map(),
-        coverCacheQueue: [],
-        coverCacheActive: 0,
         errorMessage: '',
         isLoaded: false,
         isLoading: false
@@ -265,158 +256,43 @@
         return normalizeMusicUrl(url).toLowerCase();
     }
 
-    function getCachedOfficialSiteMusicCoverUrl(remoteUrl) {
-        if (isOfficialSiteMusicWebRuntime() || !/^https?:\/\//i.test(String(remoteUrl || ''))) return '';
-        return state.coverCacheUrls.get(remoteUrl) || '';
-    }
-
-    function getOfficialSiteMusicCoverDisplayUrl(remoteUrl) {
-        const normalizedUrl = String(remoteUrl || '').trim();
-        if (!normalizedUrl) return '';
-        const cachedUrl = getCachedOfficialSiteMusicCoverUrl(normalizedUrl);
-        if (cachedUrl) return cachedUrl;
-        if (!isOfficialSiteMusicWebRuntime() && /^https?:\/\//i.test(normalizedUrl) && !state.coverCacheUrls.has(normalizedUrl)) {
-            void cacheOfficialSiteMusicCover(normalizedUrl);
-        }
-        return normalizedUrl;
-    }
-
-    async function cacheWebOfficialSiteMusicCover(remoteUrl) {
-        if (!('caches' in window) || typeof window.fetch !== 'function') return '';
-        const cache = await window.caches.open(WEB_MUSIC_COVER_CACHE_NAME);
-        const cachedResponse = await cache.match(remoteUrl, { ignoreVary: true });
-        if (cachedResponse && cachedResponse.ok && cachedResponse.type !== 'opaque'
-            && /^image\//i.test(String(cachedResponse.headers.get('content-type') || ''))) {
-            document.documentElement.dataset.musicCoverCache = 'ready';
-            return remoteUrl;
-        }
-        if (cachedResponse) {
-            await cache.delete(remoteUrl).catch(() => {});
-        }
-
-        const response = await window.fetch(remoteUrl, {
-            mode: 'cors',
-            credentials: 'omit',
-            cache: 'force-cache'
-        });
-        const contentType = String(response?.headers?.get('content-type') || '');
-        if (!response || !response.ok || response.type === 'opaque' || !/^image\//i.test(contentType)) return '';
-        await cache.put(remoteUrl, response.clone());
-        document.documentElement.dataset.musicCoverCache = 'ready';
-        return remoteUrl;
-    }
-
-    function pumpOfficialSiteMusicCoverCacheQueue() {
-        const isWeb = isOfficialSiteMusicWebRuntime();
-        if (isWeb && (!('caches' in window) || typeof window.fetch !== 'function')) return;
-        if (!isWeb && !window.desktop?.ipcRenderer?.invoke) return;
-        while (state.coverCacheActive < MUSIC_COVER_CACHE_CONCURRENCY && state.coverCacheQueue.length) {
-            const task = state.coverCacheQueue.shift();
-            state.coverCacheActive += 1;
-            const cacheTask = isWeb
-                ? cacheWebOfficialSiteMusicCover(task.remoteUrl)
-                : window.desktop.ipcRenderer.invoke('cache-image-thumbnail', {
-                    url: task.remoteUrl,
-                    width: MUSIC_COVER_CACHE_WIDTH
-                }).then((result) => result?.success && result.url ? result.url : '');
-            cacheTask.then((cachedUrl) => {
-                if (!isWeb) state.coverCacheUrls.set(task.remoteUrl, cachedUrl || state.coverCacheUrls.get(task.remoteUrl) || '');
-                task.resolve(cachedUrl || '');
-            }).catch((error) => {
-                window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/official-site-music-feature.js');
-                task.resolve('');
-            }).finally(() => {
-                state.coverCacheActive -= 1;
-                pumpOfficialSiteMusicCoverCacheQueue();
-            });
-        }
-    }
-
-    function cacheOfficialSiteMusicCover(remoteUrl) {
-        const normalizedUrl = String(remoteUrl || '').trim();
-        if (!/^https?:\/\//i.test(normalizedUrl)) {
-            return Promise.resolve('');
-        }
-        if (!isOfficialSiteMusicWebRuntime()) {
-            const cachedUrl = getCachedOfficialSiteMusicCoverUrl(normalizedUrl);
-            if (cachedUrl) return Promise.resolve(cachedUrl);
-        }
-        if (state.coverCachePromises.has(normalizedUrl)) {
-            return state.coverCachePromises.get(normalizedUrl);
-        }
-
-        let resolveTask;
-        const promise = new Promise((resolve) => {
-            resolveTask = resolve;
-        });
-        state.coverCachePromises.set(normalizedUrl, promise);
-        state.coverCacheQueue.push({ remoteUrl: normalizedUrl, resolve: resolveTask });
-        pumpOfficialSiteMusicCoverCacheQueue();
-        return promise;
-    }
-
-    function warmOfficialSiteMusicCoverCache(tracks = state.allTracks) {
-        if (isOfficialSiteMusicWebRuntime()) return;
-        const coverUrls = new Set((Array.isArray(tracks) ? tracks : [])
-            .map((track) => String(track?.coverUrl || '').trim())
-            .filter((url) => /^https?:\/\//i.test(url)));
-        coverUrls.forEach((url) => {
-            cacheOfficialSiteMusicCover(url);
-        });
-    }
-
     function setStatus(text) {
         const status = $('official-site-music-status');
         if (status) status.textContent = text;
     }
 
-    function getOfficialSiteMusicCoverElementKey(image) {
-        const src = String(image?.getAttribute?.('src') || '').trim();
-        if (!src) return '';
-        try {
-            return new URL(src, document.baseURI).href;
-        } catch (_) {
-            return src;
-        }
-    }
-
-    function stashOfficialSiteMusicAlbumCoverElements(root) {
-        if (!root?.querySelectorAll) return;
-        root.querySelectorAll(ALBUM_COVER_IMAGE_SELECTOR).forEach((image) => {
-            const key = getOfficialSiteMusicCoverElementKey(image);
-            if (key && !albumCoverElementCache.has(key)) {
-                albumCoverElementCache.set(key, image);
-            }
-        });
-        while (albumCoverElementCache.size > ALBUM_COVER_ELEMENT_CACHE_LIMIT) {
-            const oldestKey = albumCoverElementCache.keys().next().value;
-            if (!oldestKey) break;
-            albumCoverElementCache.delete(oldestKey);
-        }
-    }
-
-    function restoreOfficialSiteMusicAlbumCoverElements(root) {
-        if (!root?.querySelectorAll || albumCoverElementCache.size === 0) return;
-        root.querySelectorAll(ALBUM_COVER_IMAGE_SELECTOR).forEach((nextImage) => {
-            const key = getOfficialSiteMusicCoverElementKey(nextImage);
-            const cachedImage = key ? albumCoverElementCache.get(key) : null;
-            if (!cachedImage || cachedImage === nextImage) return;
-            ['alt', 'loading', 'decoding', 'fetchpriority'].forEach((attribute) => {
-                if (nextImage.hasAttribute(attribute)) {
-                    cachedImage.setAttribute(attribute, nextImage.getAttribute(attribute));
-                } else {
-                    cachedImage.removeAttribute(attribute);
-                }
-            });
-            nextImage.replaceWith(cachedImage);
-            albumCoverElementCache.delete(key);
-        });
+    function renderMusicCover(url) {
+        return `<img data-music-cover="${escapeHtml(url)}" alt="" decoding="async" loading="lazy">`;
     }
 
     function replaceOfficialSiteMusicListHtml(list, html) {
-        stashOfficialSiteMusicAlbumCoverElements(list);
+        musicCoverObserver?.disconnect();
+        if (!musicCoverObserver && typeof IntersectionObserver === 'function') {
+            musicCoverObserver = new IntersectionObserver((entries, observer) => {
+                for (const { target, isIntersecting } of entries) {
+                    if (!isIntersecting || !target.isConnected) continue;
+                    observer.unobserve(target);
+                    target.src = target.dataset.musicCover;
+                }
+            });
+        }
+
+        const previous = new Map();
+        list.querySelectorAll('img[data-music-cover][src]').forEach((image) => {
+            if (image.complete && !image.naturalWidth) return;
+            const url = image.dataset.musicCover;
+            if (!previous.has(url)) previous.set(url, []);
+            previous.get(url).push(image);
+        });
+
         list.innerHTML = html;
-        restoreOfficialSiteMusicAlbumCoverElements(list);
+        list.querySelectorAll('img[data-music-cover]').forEach((image) => {
+            const url = image.dataset.musicCover;
+            const existing = previous.get(url)?.pop();
+            if (existing) image.replaceWith(existing);
+            else if (musicCoverObserver) musicCoverObserver.observe(image);
+            else image.src = url;
+        });
     }
 
     function setEmpty(text) {
@@ -2654,7 +2530,7 @@
                 <h2>未播放</h2>
                 <div class="desktop-lyric-subtitle"><span data-artist></span><span data-album></span></div>
                 <div class="desktop-lyric-deck">
-                    <div class="desktop-lyric-actions"></div>
+                    <div class="desktop-lyric-actions"><button type="button" data-collapse="inline" class="mobile-lyric-collapse-btn" title="收起歌词" aria-label="收起歌词"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button></div>
                     <div class="desktop-lyric-right-actions">
                         <button type="button" data-adjust title="歌词校准" aria-label="歌词校准" aria-expanded="false" aria-controls="desktop-lyric-offset" disabled><svg class="desktop-lyric-adjust-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4.5" fill="none" stroke="currentColor" stroke-width="1.65"/><text x="12" y="12.6" text-anchor="middle" dominant-baseline="central" fill="currentColor" font-size="12" font-weight="700">校</text></svg></button>
                         <div id="desktop-lyric-offset" hidden>
@@ -2864,7 +2740,9 @@
             clearWash();
             if (image.getAttribute('src') !== './icon.png') image.src = './icon.png';
         });
-        tools.querySelector('[data-collapse]').addEventListener('click', toggleOfficialSiteMusicLyricsPanel);
+        panel.querySelectorAll('[data-collapse]').forEach(btn => {
+            btn.addEventListener('click', toggleOfficialSiteMusicLyricsPanel);
+        });
         for (const target of [adjust, popup]) {
             target.addEventListener('pointerenter', event => {
                 if (event.pointerType !== 'mouse' || adjust.disabled) return;
@@ -3280,7 +3158,7 @@
         if (subtitle) {
             subtitle.textContent = getTrackSubtitle(track);
         }
-        const nextCoverUrl = track && track.coverUrl ? getOfficialSiteMusicCoverDisplayUrl(track.coverUrl) : './icon.png';
+        const nextCoverUrl = track?.coverUrl || './icon.png';
         if (cover) updateOfficialSiteMusicCover(cover, nextCoverUrl);
         desktopMiniPlayer?.setTrack(track, nextCoverUrl);
         desktopLyrics?.setTrack(track);
@@ -3399,7 +3277,7 @@
                 <span class="official-site-music-song-cell">
                     <span class="official-site-music-index${track.coverUrl ? ' has-cover' : ''}">
                         ${track.coverUrl
-                ? `<img src="${escapeHtml(getOfficialSiteMusicCoverDisplayUrl(track.coverUrl))}" alt="" loading="${fixedHeight || index < 24 ? 'eager' : 'lazy'}" decoding="async">`
+                ? renderMusicCover(track.coverUrl)
                 : `${escapeHtml(track.groupKey)}`}
                     </span>
                     <span class="official-site-music-card-body">
@@ -3435,7 +3313,7 @@
         trackWindow.end = end;
         top.style.height = `${start * TRACK_ROW_HEIGHT}px`;
         bottom.style.height = `${(tracks.length - end) * TRACK_ROW_HEIGHT}px`;
-        rows.innerHTML = renderOfficialSiteMusicTrackRows(tracks.slice(start, end), start, true);
+        replaceOfficialSiteMusicListHtml(rows, renderOfficialSiteMusicTrackRows(tracks.slice(start, end), start, true));
         if (focusedTrackId) rows.querySelector(`[data-track-id="${CSS.escape(focusedTrackId)}"]`)?.focus({ preventScroll: true });
     }
 
@@ -3476,7 +3354,7 @@
                                     data-album-key="${escapeHtml(album.key)}" onclick="openOfficialSiteMusicAlbum(this.dataset.albumKey)">
                                     <span class="official-site-music-album-cover${album.coverUrl ? ' has-cover' : ''}">
                                         ${album.coverUrl
-                ? `<img src="${escapeHtml(getOfficialSiteMusicCoverDisplayUrl(album.coverUrl))}" alt="" loading="lazy" decoding="async" fetchpriority="low">`
+                ? renderMusicCover(album.coverUrl)
                 : `<span>${escapeHtml(album.groupKey || '音乐')}</span>`}
                                     </span>
                                     <span class="official-site-music-album-title">${escapeHtml(album.title)}</span>
@@ -3497,7 +3375,7 @@
                 <div class="official-site-music-album-detail-header">
                     <span class="official-site-music-album-detail-cover${album.coverUrl ? ' has-cover' : ''}">
                         ${album.coverUrl
-                ? `<img src="${escapeHtml(getOfficialSiteMusicCoverDisplayUrl(album.coverUrl))}" alt="" decoding="async">`
+                ? renderMusicCover(album.coverUrl)
                 : `<span>${escapeHtml(album.groupKey || '音乐')}</span>`}
                     </span>
                     <div class="official-site-music-album-detail-copy">
@@ -3766,10 +3644,7 @@
             if (shouldRender()) showOfficialMusicToast('音乐源加载失败');
         } finally {
             state.isLoading = false;
-            if (shouldRender()) {
-                renderOfficialSiteMusic();
-                if (state.isLoaded) warmOfficialSiteMusicCoverCache();
-            }
+            if (shouldRender()) renderOfficialSiteMusic();
         }
     }
 

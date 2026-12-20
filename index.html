@@ -811,7 +811,7 @@
                                 <div id="live-player-area"
                                     style="flex: 1; min-height: 300px; background: #000; display: flex; align-items: center; justify-content: center; position: relative;">
                                     <div id="live-player-container" style="width: 100%; height: 100%; margin: 0;">
-                                        <video id="live-video" controls autoplay
+                                        <video id="live-video" controls autoplay playsinline webkit-playsinline
                                             style="width: 100%; height: 100%;"></video>
                                     </div>
                                 </div>
@@ -2078,7 +2078,7 @@
                         style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 2000; align-items: center; justify-content: center; flex-direction: column;">
                         <button type="button" aria-label="关闭视频" onclick="closeVideoPlayer()"
                             style="position: absolute; top: 64px; right: 20px; z-index: 2001; padding: 0; background: none; border: none; color: white; font-size: 34px; line-height: 1; cursor: pointer;"><span class="ui-glyph ui-glyph-close" aria-hidden="true"></span></button>
-                        <video id="main-video-player" controls
+                        <video id="main-video-player" controls playsinline webkit-playsinline
                             style="max-width: 90%; max-height: 80%; border-radius: 8px; box-shadow: 0 0 30px rgba(0,0,0,0.5);"></video>
                         <div id="video-player-info" style="color: white; margin-top: 15px; text-align: center;">
                             <h3 id="video-playing-title" style="margin: 0 0 5px 0;"></h3>

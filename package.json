@@ -1,6 +1,6 @@
 {
   "name": "yaya_msg",
-  "version": "3.8.0",
+  "version": "3.8.1",
   "description": "牙牙消息",
   "homepage": "https://github.com/yk1z/yaya_msg",
   "main": "main.js",
@@ -34,7 +34,7 @@
     "@tailwindcss/postcss": "4.3.5",
     "artplayer": "5.4.0",
     "artplayer-plugin-danmuku": "5.3.0",
-    "electron": "45.5.0",
+    "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "ffmpeg-static": "5.3.0",

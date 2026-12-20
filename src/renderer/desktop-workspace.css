@@ -669,6 +669,7 @@ body.desktop-workspace #mainContentArea #view-official-site-music.lyrics-mode {
         position: static; display: flex; align-items: center; width: auto; transform: none;
     }
     & .desktop-lyric-actions { gap: 2px; justify-self: start; margin-left: 4px; color: var(--lyric-control); }
+    & .mobile-lyric-collapse-btn { display: none; }
     & .desktop-lyric-right-actions {
         position: relative; display: flex; align-items: center; justify-self: end;
         gap: 2px; margin-right: 4px; color: var(--lyric-control);

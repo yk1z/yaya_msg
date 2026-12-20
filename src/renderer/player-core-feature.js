@@ -469,6 +469,11 @@
             return isIOS || isDesktopSafari;
         }
 
+        function isIPhoneWebRuntime() {
+            if (window.desktop?.platform !== 'web') return false;
+            return /iPhone|iPod/i.test(String(navigator.userAgent || ''));
+        }
+
         function canUseNativeHls(video) {
             if (!video || typeof video.canPlayType !== 'function') return false;
             return Boolean(
@@ -1608,8 +1613,14 @@
                     }
                 } : {}),
                 theme: '#FF8EBF',
+                playsInline: true,
+                moreVideoAttr: {
+                    playsinline: '',
+                    'webkit-playsinline': 'true',
+                    'x5-playsinline': 'true'
+                },
                 autoSize: false,
-                fullscreen: true,
+                fullscreen: !isIPhoneWebRuntime(),
                 fullscreenWeb: true,
                 setting: true,
                 subtitleOffset: false,
@@ -1871,6 +1882,9 @@
                         }
                     },
                     m3u8: function (video, videoUrl) {
+                        video.playsInline = true;
+                        video.setAttribute('playsinline', '');
+                        video.setAttribute('webkit-playsinline', 'true');
                         if (!isLiveContent && isSafariWebRuntime() && canUseNativeHls(video)) {
                             cleanupAttachedHls(video);
                             video.preservesPitch = true;
