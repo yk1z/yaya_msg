@@ -8,10 +8,9 @@
             getCurrentMode,
             getDownloadStatus,
             getFilteredVODList,
-            getMemberIdFromQuery,
             getPlayLiveStream,
             getPreferredExternalPlayerName,
-            getVodState,
+            beginReplaySearch,
             ipcRenderer,
             openExternal,
             openMediaInExternalPlayer,
@@ -165,47 +164,39 @@
             }, 300);
         }
 
-        async function matchReplayByTime(memberName, timeStr) {
-            switchView('media', 'vod');
-
-            const filterInput = document.getElementById('vod-member-filter');
-            if (filterInput) {
-                filterInput.value = getMemberIdFromQuery(memberName) || memberName;
-            }
-
-            const vodState = getVodState();
-            if (vodState) {
-                vodState.currentPage = 1;
-            }
-
-            const loadingDiv = document.getElementById('vod-loading');
-            if (loadingDiv) loadingDiv.style.display = 'block';
-
-            if (vodState) {
-                vodState.list = [];
-                vodState.nextPageTokens[vodState.currentGroup] = 0;
-                vodState.hasMore = true;
-                vodState.searchPageToken = 0;
-                vodState.isSearchActive = true;
-            }
-
+        function matchReplayByTime(memberName, timeStr) {
             const targetTime = new Date(timeStr).getTime();
             if (Number.isNaN(targetTime)) {
                 showToast('消息时间格式无法解析。');
-                if (loadingDiv) loadingDiv.style.display = 'none';
                 return;
             }
+            const search = () => searchReplayByTime(memberName, targetTime);
+            if (window.desktop && window.desktop.platform !== 'web') {
+                return switchView('media', 'vod', search);
+            }
+            switchView('media', 'vod');
+            return search();
+        }
+
+        async function searchReplayByTime(memberName, targetTime) {
+            const vodState = beginReplaySearch(memberName);
+            if (!vodState) return;
+            const version = vodState.requestVersion;
+            const isCurrent = () => vodState.isSearchActive && version === vodState.requestVersion;
+            const loadingDiv = document.getElementById('vod-loading');
+            if (loadingDiv) loadingDiv.style.display = 'block';
 
             let found = false;
             let pageCount = 0;
 
-            while (vodState && vodState.hasMore && !found && vodState.isSearchActive) {
+            while (vodState.hasMore && !found && isCurrent()) {
                 pageCount += 1;
                 if (loadingDiv) {
-                    loadingDiv.innerHTML = `🔍 正在深度搜索第 ${pageCount} 页 请耐心等待<br><span style="font-size:12px;color:#999">目标: ${timeStr}</span>`;
+                    loadingDiv.innerHTML = `🔍 正在深度搜索第 ${pageCount} 页 请耐心等待<br><span style="font-size:12px;color:#999">目标: ${new Date(targetTime).toLocaleString()}</span>`;
                 }
 
-                await fetchVODPageInternal();
+                await fetchVODPageInternal(version);
+                if (!isCurrent()) return;
                 const currentList = getFilteredVODList();
 
                 let bestMatch = null;
@@ -238,14 +229,13 @@
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
 
-            if (!found && vodState && vodState.isSearchActive) {
+            if (!isCurrent()) return;
+            if (!found) {
                 if (loadingDiv) loadingDiv.innerText = window.YayaRendererUtils.t(`未找到匹配回放 (已搜索 ${pageCount} 页)`);
                 renderVODListUI();
             }
 
-            if (vodState) {
-                vodState.isSearchActive = false;
-            }
+            vodState.isSearchActive = false;
         }
 
         async function handleDownloadDanmu(event, item) {

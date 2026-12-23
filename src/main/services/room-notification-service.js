@@ -35,9 +35,66 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
         state.timer.unref?.();
     }
 
+    async function recover(state, client, rooms) {
+        const current = () => isCurrent(state) && state.client === client && client.connected;
+        const end = Date.now();
+        let index = 0;
+        async function worker() {
+            while (current() && index < rooms.length) {
+                const room = rooms[index++];
+                const key = room.serverId + ':' + room.channelId;
+                const since = state.since.get(key) || 0;
+                const limit = since ? 100 : 10;
+                const progress = state.recovery.get(key) || { endTime: end, end, visited: new Set() };
+                state.recovery.set(key, progress);
+                try {
+                    const messages = [];
+                    let { endTime, excludeMsgId } = progress;
+                    const visited = new Set();
+                    let complete = false;
+                    while (current() && messages.length < 1000) {
+                        const rows = await client.readHistory({
+                            ...room, beginTime: Math.max(0, since - 1), endTime, excludeMsgId, limit
+                        });
+                        if (!current()) return;
+                        messages.push(...rows);
+                        const last = rows.at(-1);
+                        if (!since || rows.length < limit || last.time < since) {
+                            complete = true;
+                            break;
+                        }
+                        const cursor = last.time + ':' + last.msgIdServer;
+                        if (!last.msgIdServer || !(last.time > 0 && last.time <= endTime)
+                            || visited.has(cursor) || progress.visited.has(cursor)) {
+                            throw new Error('云信历史游标未前进');
+                        }
+                        visited.add(cursor);
+                        endTime = last.time;
+                        excludeMsgId = last.msgIdServer;
+                    }
+                    if (!current()) return;
+                    if (messages.length) emit(state, 'room-notification-message', { messages, since });
+                    if (!complete) {
+                        progress.endTime = endTime;
+                        progress.excludeMsgId = excludeMsgId;
+                        for (const cursor of visited) progress.visited.add(cursor);
+                        rooms.push(room);
+                        continue;
+                    }
+                    state.recovery.delete(key);
+                    state.recovered.add(key);
+                    if (since) state.since.set(key, progress.end);
+                } catch {
+                    if (!current()) return;
+                }
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(2, rooms.length) }, worker));
+    }
+
     async function connect(state) {
         if (!isCurrent(state)) { stop(state.sender.id, state.requestId); return; }
-        if (state.client?.connected && state.complete) { state.attempt = 0; retry(state, 60000); return; }
+        if (state.client?.connected && state.complete && (!state.recover || state.recovered.size === state.rooms.length)) { state.attempt = 0; retry(state, 60000); return; }
         try {
             if (!state.client?.connected) {
                 emit(state, `${prefix}-status`, { status: 'connecting', accepted: [], startAccepted: [] });
@@ -63,12 +120,17 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
                     onVoiceEvent: event => { if (voiceEvents) emit(state, `${prefix}-event`, { event }); },
                     onDisconnected() {
                         if (state.client !== client) return;
+                        for (const key of state.recovered) {
+                            if (state.since.has(key)) state.since.set(key, Math.max(state.since.get(key), Date.now() - 30000));
+                        }
                         state.refreshCredentials = true;
                         pocketService.invalidateNimLoginInfoCache?.({ token: state.token });
                         emit(state, `${prefix}-status`, { status: 'disconnected', accepted: [], startAccepted: [] });
                         retry(state, [3000, 10000, 30000, 60000][Math.min(state.attempt++, 3)]);
                     }
                 });
+                state.recovery.clear();
+                state.recovered.clear();
                 state.client = client;
             }
             const client = state.client;
@@ -83,6 +145,10 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
                 startAccepted: voiceEvents ? (result.voiceStartAccepted || []) : [],
                 failed: voiceEvents ? (result.voiceFailed || result.failed) : result.failed
             });
+            if (state.recover) {
+                await recover(state, client, accepted.filter(room => !state.recovered.has(room.serverId + ':' + room.channelId)));
+                if (!isCurrent(state) || state.client !== client || !client.connected) return;
+            }
             retry(state, 60000);
         } catch (_) {
             if (!isCurrent(state)) return;
@@ -110,6 +176,11 @@ function createRoomNotificationService({ prefix = 'room-notification', voiceEven
         const token = settingsService.getToken();
         if (!token) throw new Error('请先登录口袋48账号');
         const state = { sender, requestId, token, rooms, timer: null, client: null, attempt: 0 };
+        state.recover = prefix === 'room-notification' && payload.history === true;
+        state.recovery = new Map();
+        state.recovered = new Set();
+        state.since = new Map(payload.rooms.filter(room => Number.isSafeInteger(room.since) && room.since > 0)
+            .map(room => [room.serverId + ':' + room.channelId, room.since]));
         states.set(sender.id, state);
         if (!observed.has(sender)) {
             observed.add(sender);

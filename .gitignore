@@ -106,3 +106,6 @@ codex-start.out.log
 /src/common/room-message-record.mjs
 /20260610.mp4
 /yaya-message-*.tgz
+/chat/
+/ops/
+/wrangler.music-presence.jsonc

@@ -927,7 +927,7 @@ async function fetchRoomMessages({ channelId, serverId, token, pa, nextTime = 0,
     if (response.status === 200 && response.data?.status === 200) {
         return { success: true, data: response.data, usedServerId: finalServerId };
     }
-    return apiError(response);
+    return { ...apiError(response), httpStatus: response.status };
 }
 
 function requestRoomInfo(channelId, token, pa) {
@@ -935,7 +935,7 @@ function requestRoomInfo(channelId, token, pa) {
         { channelId }, createFriendshipHeaders(token, pa), { largeNumbers: true });
 }
 
-async function fetchRoomReadingAccess({ channelId, token, pa }, { desktopRoomAccess } = {}) {
+async function fetchRoomReadingAccess({ channelId, token, pa, expectedServerId }, { desktopRoomAccess } = {}) {
     if (!desktopRoomAccess) return { success: false, msg: '请在桌面版查看小房间权限' };
     if (!token) return missingToken();
     const id = String(channelId || '').trim();
@@ -968,7 +968,9 @@ async function fetchRoomReadingAccess({ channelId, token, pa }, { desktopRoomAcc
         return { success: false, msg: '未能取得完整的入房问题，请重试' };
     }
     if (status === 200 && data?.success !== false && data?.content?.success !== false) {
-        if (returnedChannelId === id) return { success: true, access: 'allowed', ...posting };
+        if (returnedChannelId === id && (!expectedServerId || String(channelInfo.serverId) === expectedServerId)) {
+            return { success: true, access: 'allowed', ...posting, ...(expectedServerId ? { ownerId: String(channelInfo.ownerId || '') } : {}) };
+        }
         return { success: false, msg: '口袋返回的频道信息与当前房间不一致，请重试' };
     }
     const { msg } = apiError(response, '无法核对小房间权限');
@@ -2107,6 +2109,14 @@ async function sendMemberRoomGiftRequest(payload = {}) {
     } catch (error) {
         return { success: false, uncertain: true, msg: '送礼结果暂未确认，请先检查余额和房间礼物记录，勿重复发送' };
     }
+}
+
+export function fetchOfficialGiftCatalog(payload) {
+    const { token, pa, memberId, businessCode } = payload;
+    if (!token || !/^[1-9]\d{0,31}$/.test(String(memberId)) || ![0, 5].includes(businessCode)) {
+        throw new Error('缺少礼物目录参数');
+    }
+    return withPocketClient(payload, () => memberGiftRead('/gift/api/v1/gift/list', { memberId: String(memberId), businessCode }, token, pa));
 }
 
 async function fetchGiftList({ token, pa, liveId, memberId, liveType }) {

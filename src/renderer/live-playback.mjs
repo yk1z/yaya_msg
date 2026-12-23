@@ -27,7 +27,7 @@ function parsePocketDanmu(fileContent) {
     return result;
 }
 export function installLivePlayback({
-    ipcRenderer, fetchPocketAPI, switchView, getCurrentAppToken, getMemberIdFromQuery, loadMemberData,
+    ipcRenderer, fetchPocketAPI, switchView, getCurrentAppToken, loadMemberData,
     showToast, getTeamStyle, openExternal, openMediaInExternalPlayer, getPreferredExternalPlayerName,
     downloadStatusMap, mediaCatalog, backToLiveList, activateMediaPlaybackPage,
     getCurrentMode, getCurrentViewName, getCurrentPlayingItem, setCurrentPlayingItem, getPlaybackViewToken,
@@ -44,13 +44,13 @@ export function installLivePlayback({
         loadMemberData, getPinyinInitials, getTeamStyle
     });
     const replay = factories.createReplayDownloadFeature({
-        ...common, getCurrentMode, getMemberIdFromQuery, getPreferredExternalPlayerName, openExternal,
+        ...common, getCurrentMode, getPreferredExternalPlayerName, openExternal,
         openMediaInExternalPlayer, switchView, getPlayLiveStream: () => player.playLiveStream,
         getDownloadStatus: liveId => downloadStatusMap[liveId],
         setDownloadStatus: (liveId, status) => { downloadStatusMap[liveId] = status; },
         deleteDownloadStatus: liveId => { delete downloadStatusMap[liveId]; },
         getFilteredVODList: mediaCatalog.getFilteredVODList,
-        getVodState: () => mediaCatalog.vodState,
+        beginReplaySearch: mediaCatalog.beginReplaySearch,
         renderVODListUI: mediaCatalog.renderVODListUI,
         fetchVODPageInternal: mediaCatalog.fetchVODPageInternal
     });

@@ -25,13 +25,16 @@
             .filter(value => value != null && String(value) !== '' && String(value) !== '0').map(String))];
     }
 
-    function normalize(message = {}) {
+    const archiveTypes = new Set(['LIVEPUSH', 'LIVE_PUSH', 'SHARE', 'LIVE_SHARE', 'SHARE_LIVE', 'FLIPCARD', 'FLIPCARD_AUDIO', 'FLIPCARD_VIDEO']);
+
+    function normalize(message = {}, archive = false) {
         const ext = parse(message.ext || message.extInfo) || {};
         const user = parse(ext.user) || {};
         let content = parse(message.attachment);
         let type = String(content?.messageType || message.msgType || '').toUpperCase();
         if (type === 'TEXT' && !content) content = { text: String(message.body ?? '') };
         const wireType = Number(message.type);
+        if (archive && type === 'EXPRESS') type = 'EXPRESSIMAGE';
         if (hiddenTypes.has(type)) return { handled: true, record: null };
         if (giftTextTypes.has(type)) type = 'GIFT_TEXT';
         if (!type && (wireType === 0 || message.type === 'text')) {
@@ -41,7 +44,11 @@
             type = ({ 1: 'IMAGE', 2: 'AUDIO', 3: 'VIDEO' })[wireType];
             content = parse(message.attachment);
         }
-        if (!supportedTypes.has(type) || !content) return { handled: false, record: null };
+        if (archive === true && type === 'DELETE' && content?.targetId) {
+            return { handled: true, record: null, deletedId: String(content.targetId) };
+        }
+        if (archive === true && type === 'PRESENT_NORMAL') return { handled: true, record: null };
+        if ((!supportedTypes.has(type) && !(archive === true && (archiveTypes.has(type) || type.startsWith('RED_PACKET')))) || !content) return { handled: false, record: null };
         content = { ...content };
         if (type === 'GIFT_TEXT' && content.giftInfo) content.giftInfo = parse(content.giftInfo) || {};
         if (type === 'IMAGE' || type === 'AUDIO' || type === 'VIDEO') {
@@ -58,9 +65,33 @@
             if (!info) return { handled: false, record: null };
             content[type === 'REPLY' ? 'replyInfo' : 'giftReplyInfo'] = info;
         }
+        return makeRecord(message, ext, user, type, content);
+    }
+
+    function normalizeHistory(message) {
+        try {
+            const result = normalize(message, true);
+            if (result.handled) return result;
+        } catch {}
+        const ext = parse(message.ext || message.extInfo) || {};
+        const user = parse(ext.user) || {};
+        const attachment = parse(message.attachment);
+        const originalType = String(attachment?.messageType || message.msgType || message.type || 'UNKNOWN').slice(0, 100);
+        const preview = typeof attachment?.text === 'string' ? attachment.text : typeof message.body === 'string' ? message.body : '';
+        return makeRecord(message, ext, user, 'NIM_UNKNOWN', {
+            messageType: 'NIM_UNKNOWN',
+            text: ('[未识别消息：' + originalType + '] ' + preview).trim(),
+            originalType,
+            wireType: message.type,
+            rawBody: message.body ?? '',
+            rawAttachment: message.attachment ?? ''
+        });
+    }
+
+    function makeRecord(message, ext, user, type, content) {
         const ids = aliases(message);
         let time = Number(message.time || message.msgTime);
-        if (!ids.length || !Number.isFinite(time) || time <= 0) return { handled: false, record: null };
+        if ((!ids.length && type !== 'NIM_UNKNOWN') || !Number.isFinite(time) || time <= 0) return { handled: false, record: null };
         if (time < 1e12) time *= 1000;
         const safeUser = { ...user, avatar: mediaUrl(user.avatar) };
         return { handled: true, record: {
@@ -73,5 +104,22 @@
         } };
     }
 
-    features.memberRoomRealtime = { normalize, aliases };
+    function createMemberFilter(getMemberData) {
+        let roster;
+        let ids;
+        window.addEventListener?.('member-data-loaded', () => { roster = null; });
+        return (ownerId, senderId, user) => {
+            const id = String(senderId || '').trim();
+            if (!id || id === '0' || id === '121569667') return false;
+            if (id === String(ownerId || '') || Number(user?.roleId ?? user?.role) > 1) return true;
+            const members = getMemberData?.() || [];
+            if (roster !== members) {
+                roster = members;
+                ids = new Set(members.flatMap(item => [item.id, item.userId]).filter(Boolean).map(value => String(value).trim()));
+            }
+            return ids.has(id);
+        };
+    }
+
+    features.memberRoomRealtime = { normalize, normalizeHistory, aliases, createMemberFilter };
 })();

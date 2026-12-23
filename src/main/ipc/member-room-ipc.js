@@ -29,6 +29,12 @@ function registerMemberRoomIpc() {
     handleDesktop(ipcMain, 'connect-member-room', (event, payload) => (
         memberRoomService.connectMemberRoom(event.sender, payload)
     ));
+    handleDesktop(ipcMain, 'fetch-room-history-fallback', (event, payload) => (
+        memberRoomService.fetchRoomHistoryFallback(event.sender, payload)
+    ));
+    handleDesktop(ipcMain, 'read-member-room-history', (event, payload) => (
+        memberRoomService.readMemberRoomHistory(event.sender, payload)
+    ));
     handleDesktop(ipcMain, 'disconnect-member-room', (event, payload = {}) => ({
         success: true,
         disconnected: memberRoomService.disconnectMemberRoom(event.sender.id, payload.connectionId)

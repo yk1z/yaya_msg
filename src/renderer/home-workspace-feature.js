@@ -694,6 +694,10 @@
                 {
                     id: 'lyric-calibration-button', key: 'lyricCalibrationButtonEnabled',
                     title: '校准按钮', description: '在音乐歌词页显示歌词进度校准按钮', defaultEnabled: true
+                },
+                {
+                    id: 'small-room-question', key: 'smallRoomQuestionEnabled',
+                    title: '小房间问题', description: '显示小房间入房问题、答题框和礼物等入房条件', defaultEnabled: false
                 }
             ]) {
                 const row = document.createElement('label');
@@ -722,6 +726,7 @@
                     try {
                         window.desktop.appSettings.setSettingValueSync(key, toggle.checked);
                         applyVisibility();
+                        if (key === 'smallRoomQuestionEnabled') questionSettingsChannel?.postMessage(toggle.checked);
                     } catch (_) {
                         toggle.checked = !toggle.checked;
                         window.showToast?.(`保存${title}设置失败，请重试`);
@@ -1271,8 +1276,18 @@
         return { filter: filterNavigation };
     }
 
+    const questionSettingsChannel = window.desktop?.platform && window.desktop.platform !== 'web'
+        && typeof BroadcastChannel === 'function' ? new BroadcastChannel('yaya-small-room-question') : null;
+
     function startHomeWorkspace() {
-        if (window.desktop?.isRoomWindow) return;
+        if (window.desktop?.isRoomWindow) {
+            const sync = () => document.documentElement.classList.toggle('small-room-question-hidden',
+                window.desktop.appSettings?.getSettingValueSync?.('smallRoomQuestionEnabled', false) !== true);
+            sync();
+            if (questionSettingsChannel) questionSettingsChannel.onmessage = sync;
+            else window.addEventListener('focus', sync);
+            return;
+        }
         try {
             initHomeWorkspace();
         } finally {

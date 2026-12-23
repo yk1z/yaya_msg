@@ -27,6 +27,7 @@ export function createMessageFetchFeature({
     const AUTO_MESSAGE_FETCH_INTERVALS = new Set([1, 5, 10, 30, 60]);
     const AUTO_MESSAGE_FETCH_ROOM_LABELS = { big: '大房间', small: '小房间', all: '所有房间' };
     const AUTO_MESSAGE_FETCH_MAX_PAGES = 200;
+    const AUTO_MESSAGE_FETCH_RESUME_KEYS = 200;
     const AUTO_MESSAGE_FETCH_MEMBER_CONCURRENCY = 6;
     const autoMessageFetchResumes = new Map();
     let autoMessageFetchTimer = null;
@@ -89,7 +90,208 @@ export function createMessageFetchFeature({
         return `yaya_fetch_boundary::${serverId || ''}::${channelId || ''}::${fetchAllMode ? 'all' : 'member'}`;
     }
 
+    function messageIds(message) {
+        const id = value => {
+            if (typeof value === 'number' && !Number.isSafeInteger(value)) return '';
+            const text = String(value ?? '').trim();
+            return text && text !== '0' ? text : '';
+        };
+        const server = id(message.msgIdServer ?? message.serverMsgId);
+        const client = id(message.msgIdClient ?? message.msgidClient ?? message.clientMsgId);
+        return { server, client };
+    }
+
     function buildFetchMessageKey(message) {
+        if (!message) return '';
+        const { server, client } = messageIds(message);
+        if (!server && !client) return legacyFetchMessageKey(message);
+        return 'v2:' + encodeURIComponent(server) + ':' + encodeURIComponent(client) + '|' + getFetchMessageTimestamp(message);
+    }
+
+    function matchesFetchBoundary(message, key) {
+        if (!key.startsWith('v2:')) return legacyFetchMessageKey(message) === key;
+        const [, server, client] = key.split('|')[0].split(':');
+        const ids = messageIds(message);
+        if (server && ids.server) return server === encodeURIComponent(ids.server);
+        return Boolean(client && client === encodeURIComponent(ids.client));
+    }
+
+    const fetchMessageRecords = new WeakMap();
+    function alreadyFetched(seen, message) {
+        const { server, client } = messageIds(message);
+        if (!server && !client) return seen.has(legacyFetchMessageKey(message));
+        return (server && seen.has('s:' + server)) || (client && seen.has('c:' + client));
+    }
+
+    function acceptFetchMessage(seen, message) {
+        const { server, client } = messageIds(message);
+        if (!server && !client) {
+            const key = legacyFetchMessageKey(message);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        }
+        const duplicate = (server && seen.has('s:' + server)) || (client && seen.has('c:' + client));
+        let records = fetchMessageRecords.get(seen);
+        if (!records) fetchMessageRecords.set(seen, records = new Map());
+        const previous = duplicate ? (server && records.get('s:' + server)) || (client && records.get('c:' + client)) || message : message;
+        if (server) {
+            seen.add('s:' + server);
+            records.set('s:' + server, previous);
+            if (!messageIds(previous).server) previous.msgIdServer = server;
+        }
+        if (client) {
+            seen.add('c:' + client);
+            records.set('c:' + client, previous);
+            if (!messageIds(previous).client) previous.msgIdClient = client;
+        }
+        return !duplicate;
+    }
+
+    let fallbackMemberFilter;
+    const fetchSourceRoutes = new Map();
+    let fetchSourceRouteToken = '';
+    function getFetchSourceRoute(payload) {
+        if (fetchSourceRouteToken !== payload.token) {
+            fetchSourceRoutes.clear();
+            fetchSourceRouteToken = payload.token;
+        }
+        const key = JSON.stringify([payload.serverId, payload.channelId, !!payload.fetchAll]);
+        let route = fetchSourceRoutes.get(key);
+        if (!route) route = { failures: 0, nextProbeAt: 0, probing: false, lastFailure: null };
+        fetchSourceRoutes.delete(key);
+        fetchSourceRoutes.set(key, route);
+        if (fetchSourceRoutes.size > 256) fetchSourceRoutes.delete(fetchSourceRoutes.keys().next().value);
+        return route;
+    }
+
+    function resetFetchSourceRoute(route) {
+        route.failures = 0;
+        route.nextProbeAt = 0;
+        route.lastFailure = null;
+    }
+
+    async function requestFetchPage(payload, deleted = new Set(), seen = new Set()) {
+        const route = getFetchSourceRoute(payload);
+        const attemptedPocket = !route.lastFailure || route.failures < 2 || (!route.probing && Date.now() >= route.nextProbeAt);
+        let response = route.lastFailure;
+        if (attemptedPocket) {
+            const probing = route.failures >= 2;
+            if (probing) route.probing = true;
+            try {
+                response = await ipcRenderer.invoke('fetch-room-messages', payload);
+            } catch (error) {
+                response = { success: false, msg: error.message };
+            } finally {
+                if (probing) route.probing = false;
+            }
+        }
+        if (payload.token !== getAppToken()) throw new Error('账号已切换');
+        const content = response?.data?.content;
+        let densePocket = null;
+        if (response?.success && !Array.isArray(content?.messageList ?? content?.message)) {
+            throw new Error('抓取接口返回的消息格式无效，已停止推进抓取位置');
+        }
+        if (response?.success) {
+            resetFetchSourceRoute(route);
+            const list = (content.messageList ?? content.message)
+                .map(message => message?.msgTime ? message : { ...message, msgTime: getFetchMessageTimestamp(message) })
+                .sort((a, b) => getFetchMessageTimestamp(b) - getFetchMessageTimestamp(a));
+            if (!list.length) return response;
+            if (list.some(message => !Number.isSafeInteger(getFetchMessageTimestamp(message)) || getFetchMessageTimestamp(message) <= 0
+                || (payload.nextTime && getFetchMessageTimestamp(message) > payload.nextTime && !alreadyFetched(seen, message)))) {
+                throw new Error('口袋历史消息时间校验失败，已停止推进抓取位置');
+            }
+            const oldest = getFetchMessageTimestamp(list.at(-1));
+            if (payload.nextTime && oldest >= payload.nextTime) throw new Error('历史游标没有前进，请重试');
+            const page = list.length >= 50 ? list.filter(message => getFetchMessageTimestamp(message) > oldest) : list;
+            if (page.length) {
+                return { ...response, data: { ...response.data, content: { ...content, messageList: page,
+                    nextTime: list.length >= 50 ? oldest + 1 : oldest, historyFloor: oldest, historyPage: true } } };
+            }
+            densePocket = list;
+        }
+        const unavailable = densePocket ? { success: false, msg: '口袋同时间戳消息已达分页上限，无法确认完整性，请稍后重试' } : response;
+        const msg = String(response?.msg || response?.message || response?.data?.message || '');
+        const httpStatus = Number(response?.httpStatus);
+        const status = Number(response?.data?.status ?? response?.status ?? httpStatus);
+        const transient = [500, 502, 503, 504];
+        const serverError = transient.includes(httpStatus) || transient.includes(status);
+        const realtime = window.YayaRendererFeatures?.memberRoomRealtime;
+        if (!window.desktop || window.desktop.platform === 'web' || !realtime || !payload.serverId
+            || !payload.token || payload.token !== getAppToken()
+            || [httpStatus, status].some(code => code === 401 || code === 429)) {
+            resetFetchSourceRoute(route);
+            return unavailable;
+        }
+        const roomAccessError = /暂无权限访问该频道/.test(msg);
+        if (!roomAccessError && /权限|无权|答题|问题|鸡腿|受限|forbidden|denied/i.test(msg)) {
+            resetFetchSourceRoute(route);
+            return unavailable;
+        }
+        if (/登录|禁用|频繁|限流|unauthorized|429/i.test(msg)
+            || (!roomAccessError && (/禁止|拒绝/i.test(msg)
+            || [httpStatus, status].some(code => code && code !== 200 && !transient.includes(code))
+            || (!response?.success && !serverError
+                && !/timeout|timed out|fetch failed|network|aborted|ECONN|ENOTFOUND|EAI_AGAIN|超时|网络|暂时不可用|服务异常|服务器错误|HTTP\s*50[0234]|API 错误\s*\(50[0234]\)/i.test(msg))))) {
+            resetFetchSourceRoute(route);
+            return unavailable;
+        }
+
+        if (attemptedPocket && !response?.success) {
+            route.lastFailure = response;
+            route.failures++;
+            if (route.failures >= 2) route.nextProbeAt = Date.now() + 30_000;
+        }
+        try {
+            const member = (getMemberData() || []).find(item => String(item.serverId) === String(payload.serverId)
+                && [item.channelId, item.smallChannelId, item.yklzId].some(id => id && String(id) === String(payload.channelId)));
+            const fallback = await ipcRenderer.invoke('fetch-room-history-fallback', {
+                token: payload.token, serverId: payload.serverId, channelId: payload.channelId, nextTime: payload.nextTime,
+                ownerId: String(member?.userId || member?.id || '')
+            });
+            if (!fallback?.success || !Array.isArray(fallback.rows)) {
+                throw new Error(fallback?.msg || msg || '云信历史消息暂不可用');
+            }
+            if (payload.token !== getAppToken()) throw new Error('账号已切换');
+            if (!fallback.rows.length) throw new Error('云信未返回历史消息，请稍后重试');
+            const rows = fallback.rows.slice().sort((a, b) => Number(b.time) - Number(a.time));
+            const end = Number(payload.nextTime || 0);
+            const nextTime = Number(fallback.nextTime);
+            if (!Number.isSafeInteger(nextTime) || nextTime <= 0 || (end && nextTime >= end)) throw new Error('云信分页未前进，请重试');
+            if (!payload.fetchAll) {
+                if (!isMemberDataLoaded()) await loadMemberData();
+                if (payload.token !== getAppToken()) throw new Error('账号已切换');
+                if (!isMemberDataLoaded()) throw new Error('成员名单暂不可用，请重试');
+                fallbackMemberFilter ||= realtime.createMemberFilter(getMemberData);
+            }
+            const messageList = [];
+            const normalized = rows.map(row => realtime.normalizeHistory(row));
+            for (const { deletedId } of normalized) {
+                if (deletedId) deleted.add(deletedId);
+            }
+            for (const { record, handled } of normalized) {
+                if (!handled) throw new Error('云信消息时间无效，已停止推进抓取位置');
+                if (!record || realtime.aliases(record).some(id => deleted.has(id))) continue;
+                if (!payload.fetchAll && !fallbackMemberFilter(fallback.ownerId || member?.userId || member?.id, record.senderUserId, record.extInfo?.user)) continue;
+                messageList.push(record);
+            }
+            if (densePocket) {
+                const seen = new Set();
+                messageList.unshift(...densePocket);
+                const merged = messageList.filter(message => acceptFetchMessage(seen, message));
+                messageList.splice(0, messageList.length, ...merged.sort((a, b) => getFetchMessageTimestamp(b) - getFetchMessageTimestamp(a)));
+            }
+            return { success: true, data: { content: { messageList, nextTime,
+                historyFloor: densePocket ? getFetchMessageTimestamp(densePocket.at(-1)) : Number(fallback.pageFloor || nextTime),
+                historyPage: true, nimFallback: true } } };
+        } catch (error) {
+            route.nextProbeAt = 0;
+            throw error;
+        }
+    }
+
+    function legacyFetchMessageKey(message) {
         if (!message) return '';
 
         let bodySeed = '';
@@ -121,6 +323,11 @@ export function createMessageFetchFeature({
     }
 
     function advanceRoomHistoryProbe(state, content, list, requestStartedAt, boundaryTime) {
+        if (content.historyPage && !list.length) {
+            state.cursor = content.nextTime;
+            state.probe = null;
+            return state.cursor ? 'continue' : 'end';
+        }
         const requestedTime = state.cursor;
         const hit = state.probe?.hit;
         if (list.length) {
@@ -152,6 +359,13 @@ export function createMessageFetchFeature({
     }
 
     function getRoomHistoryPageCursor(content, list, requestedTime, boundaryTime) {
+        if (content.historyPage) {
+            const cursor = Number(content.nextTime);
+            if (!Number.isSafeInteger(cursor) || cursor <= 0 || (requestedTime && cursor >= requestedTime)) {
+                throw new Error('历史游标没有前进，已停止推进抓取位置，请重试');
+            }
+            return cursor;
+        }
         const returnedTime = Number(content.nextTime) || 0;
         const isOlder = time => Number.isFinite(time) && time > 0 && (!requestedTime || time < requestedTime);
         const olderTimes = list.map(getFetchMessageTimestamp).filter(isOlder);
@@ -162,6 +376,35 @@ export function createMessageFetchFeature({
         return !requestedTime || candidate < requestedTime ? candidate : 0;
     }
 
+    function boundaryKeys(key) {
+        if (!key.startsWith('v3|')) return key ? [key] : [];
+        return JSON.parse(key.slice(key.indexOf('|', 3) + 1));
+    }
+
+    function extendBoundary(key, list) {
+        if (!list.length) return key;
+        const time = Math.max(getFetchBoundaryTimestamp(key), getFetchMessageTimestamp(list[0]));
+        const keys = new Set(time === getFetchBoundaryTimestamp(key) ? boundaryKeys(key) : []);
+        for (const message of list) {
+            if (getFetchMessageTimestamp(message) < time) break;
+            keys.add(buildFetchMessageKey(message));
+        }
+        return 'v3|' + time + '|' + JSON.stringify([...keys]);
+    }
+
+    function trimFetchBoundary(list, key, content) {
+        const timestamp = getFetchBoundaryTimestamp(key);
+        if (!timestamp) return { list, reached: false };
+        const keys = boundaryKeys(key);
+        return {
+            list: list.filter(message => {
+                const time = getFetchMessageTimestamp(message);
+                return time > timestamp || (time === timestamp && !keys.some(id => matchesFetchBoundary(message, id)));
+            }),
+            reached: content.historyPage === true && Number(content.nextTime) <= timestamp
+        };
+    }
+
     function loadFetchBoundary(serverId, channelId, fetchAllMode) {
         try {
             return readRuntimeCacheString(getFetchBoundaryStorageKey(serverId, channelId, fetchAllMode), '');
@@ -170,8 +413,7 @@ export function createMessageFetchFeature({
         }
     }
 
-    function saveFetchBoundary(serverId, channelId, fetchAllMode, message) {
-        const boundaryKey = buildFetchMessageKey(message);
+    function saveFetchBoundary(serverId, channelId, fetchAllMode, boundaryKey) {
         if (!boundaryKey) return;
 
         try {
@@ -236,7 +478,7 @@ export function createMessageFetchFeature({
         const costDisplay = window.YayaGiftPricing.isScoringGift(giftInfo)
             ? `<span style="margin-left:5px; color:#fa8c16; font-weight:bold;">${window.YayaGiftPricing.giftScoreText(giftInfo, { rules: window.YayaGiftPriceSnapshot.rules })}</span>` : unitCost !== null
             ? `<span style="margin-left:5px; color:#fa8c16; font-weight:bold;">${unitCost * giftNum} 🍗</span>`
-            : '<span style="margin-left:5px; color:var(--text-sub);">价格待核</span>';
+            : `<span data-pending-gift-id="${escapeFetchHtml(giftInfo.giftId || giftInfo.id || '')}" data-pending-gift-name="${escapeFetchHtml(giftInfo.giftName || giftInfo.name || '')}" data-pending-gift-count="${giftNum}" style="margin-left:5px; color:var(--text-sub);">价格待核</span>`;
 
         return `
     <div class="mb-2" style="display:flex; align-items:center; background:#fff0f6; padding:6px 8px; border-radius:6px; border:1px solid #ffadd2; max-width: 300px;">
@@ -792,8 +1034,10 @@ export function createMessageFetchFeature({
         if (!resume) autoMessageFetchResumes.delete(roomKey);
         const pagination = { cursor: resume?.cursor || 0, probe: resume?.probe || null, emptySearchFloor: 0 };
         const collectedMessages = [];
-        const seenKeys = new Set();
-        let newestMessage = resume?.newestMessage || null;
+        const seenKeys = new Set(resume?.recentKeys);
+        const deleted = new Set(resume?.deleted);
+        let nextBoundary = resume?.nextBoundary || previousBoundary;
+        let initialFloor = resume?.initialFloor || 0;
         let reachedPrevious = false;
 
         for (let page = 0; page < AUTO_MESSAGE_FETCH_MAX_PAGES; page++) {
@@ -807,14 +1051,14 @@ export function createMessageFetchFeature({
             if (hit && requestedTime === hit.cursor) {
                 content = hit.content;
             } else {
-                const response = await ipcRenderer.invoke('fetch-room-messages', {
+                const response = await requestFetchPage({
                     token,
                     serverId: member.serverId,
                     channelId,
                     pa: window.getPA ? window.getPA() : null,
                     nextTime: requestedTime,
                     fetchAll
-                });
+                }, deleted, seenKeys);
                 if (!isCurrentRun()) throw new Error('account-changed');
                 if (!response?.success || !response?.data?.content) {
                     throw new Error(response?.msg || '抓取接口未返回消息');
@@ -836,32 +1080,24 @@ export function createMessageFetchFeature({
 
             let list = fetchAll ? rawList : filterFetchedMemberMessages(rawList);
             if (previousBoundary) {
-                const stopIndex = list.findIndex(message => buildFetchMessageKey(message) === previousBoundary);
-                if (stopIndex >= 0) {
-                    list = list.slice(0, stopIndex);
-                    reachedPrevious = true;
-                } else if (previousBoundaryTimestamp > 0) {
-                    const crossedBoundaryIndex = list.findIndex(message => {
-                        const messageTimestamp = getFetchMessageTimestamp(message);
-                        return messageTimestamp > 0 && messageTimestamp <= previousBoundaryTimestamp;
-                    });
-                    if (crossedBoundaryIndex >= 0) {
-                        list = list.slice(0, crossedBoundaryIndex);
-                        reachedPrevious = true;
-                    }
-                }
+                const trimmed = trimFetchBoundary(list, previousBoundary, content);
+                list = trimmed.list;
+                reachedPrevious = trimmed.reached;
             }
 
             for (const message of list) {
-                const messageKey = buildFetchMessageKey(message);
-                if (messageKey && seenKeys.has(messageKey)) continue;
-                if (messageKey) seenKeys.add(messageKey);
+                if (!acceptFetchMessage(seenKeys, message)) continue;
                 collectedMessages.push(message);
             }
 
-            if (!newestMessage && list.length) newestMessage = list[0];
-            if (!previousBoundary || reachedPrevious) break;
+            nextBoundary = extendBoundary(nextBoundary, list);
+            if (!previousBoundary && !initialFloor && content.historyPage) initialFloor = Number(content.historyFloor);
+            if (reachedPrevious || (!previousBoundary && !content.historyPage && !rawList.length)) break;
             pagination.cursor = getRoomHistoryPageCursor(content, rawList, requestedTime, previousBoundaryTimestamp);
+            if (!previousBoundary && initialFloor && pagination.cursor <= initialFloor) {
+                reachedPrevious = true;
+                break;
+            }
             if (!pagination.cursor) {
                 reachedPrevious = previousBoundaryTimestamp > 0;
                 break;
@@ -886,13 +1122,16 @@ export function createMessageFetchFeature({
         }
 
         const sameBoundary = loadFetchBoundary(member.serverId, channelId, fetchAll) === previousBoundary;
-        const needsResume = sameBoundary && !!previousBoundary && !reachedPrevious && pagination.cursor > 0;
+        const needsResume = sameBoundary && !reachedPrevious && pagination.cursor > 0 && (!!previousBoundary || !!initialFloor);
         if (needsResume) {
-            autoMessageFetchResumes.set(roomKey, { boundary: previousBoundary, cursor: pagination.cursor, probe: pagination.probe, newestMessage });
+            autoMessageFetchResumes.set(roomKey, {
+                boundary: previousBoundary, cursor: pagination.cursor, probe: pagination.probe,
+                recentKeys: [...seenKeys].slice(-AUTO_MESSAGE_FETCH_RESUME_KEYS), nextBoundary, initialFloor, deleted
+            });
         } else {
             autoMessageFetchResumes.delete(roomKey);
-            if (sameBoundary && newestMessage && (!previousBoundary || reachedPrevious)) {
-                saveFetchBoundary(member.serverId, channelId, fetchAll, newestMessage);
+            if (sameBoundary && nextBoundary !== previousBoundary && (!previousBoundary || reachedPrevious)) {
+                saveFetchBoundary(member.serverId, channelId, fetchAll, nextBoundary);
             }
         }
         return {
@@ -1139,6 +1378,8 @@ export function createMessageFetchFeature({
         autoMessageFetchDraftDirty = false;
         autoMessageFetchSelectedMemberKey = '';
         autoMessageFetchResumes.clear();
+        fetchSourceRoutes.clear();
+        fetchSourceRouteToken = '';
         const runButton = document.getElementById('btn-auto-fetch-now');
         if (runButton) {
             runButton.disabled = false;
@@ -1277,6 +1518,7 @@ export function createMessageFetchFeature({
 
     let allFetchedMsgs = [];
     const fetchedRoomHistoryKeys = new Set();
+    let fetchedRoomDeletedIds = new Set();
     async function fetchMsgs(isLoadMore = false, fromAuto = false) {
         if (document.getElementById('loading-indicator')) return false;
         if (!fromAuto && (isAutoFetching || document.getElementById('btn-fetch-all')?.disabled)) return false;
@@ -1305,6 +1547,8 @@ export function createMessageFetchFeature({
             roomHistoryProbe = null;
             allFetchedMsgs = [];
             fetchedRoomHistoryKeys.clear();
+            fetchMessageRecords.delete(fetchedRoomHistoryKeys);
+            fetchedRoomDeletedIds = new Set();
             currentFetchStopKey = loadFetchBoundary(serverId, channelId, isFetchAllMode);
             currentFetchStoppedAtPrevious = false;
             currentFetchedToken = getAppToken();
@@ -1327,7 +1571,7 @@ export function createMessageFetchFeature({
         try {
             const token = getAppToken();
             const fetchAll = currentFetchedFetchAllMode;
-            const boundaryTime = getFetchBoundaryTimestamp(currentFetchStopKey);
+            let boundaryTime = getFetchBoundaryTimestamp(currentFetchStopKey);
             let requestedTime = 0;
             let content;
             let rawList;
@@ -1342,20 +1586,23 @@ export function createMessageFetchFeature({
                 if (hit && requestedTime === hit.cursor) {
                     content = hit.content;
                 } else {
-                    const res = await ipcRenderer.invoke('fetch-room-messages', {
+                    const res = await requestFetchPage({
                         token,
                         serverId,
                         channelId,
                         pa: window.getPA ? window.getPA() : null,
                         nextTime: requestedTime,
                         fetchAll
-                    });
+                    }, fetchedRoomDeletedIds, fetchedRoomHistoryKeys);
                     if (token !== getAppToken() || channelId !== channelInput.value.trim()
                         || !isSameFetchRoom(channelId, serverInput.value.trim())) return false;
                     if (!res?.success || !res.data?.content) throw new Error(res?.msg || '抓取接口未返回消息');
-                    if (res.usedServerId) {
+                    if (res.usedServerId && String(res.usedServerId) !== serverId) {
+                        if (requestedTime || allFetchedMsgs.length) throw new Error('房间服务器已变化，请重新抓取');
                         serverId = String(res.usedServerId);
                         serverInput.value = currentFetchedServerId = serverId;
+                        currentFetchStopKey = loadFetchBoundary(serverId, channelId, fetchAll);
+                        boundaryTime = getFetchBoundaryTimestamp(currentFetchStopKey);
                     }
                     content = res.data.content;
                 }
@@ -1384,17 +1631,9 @@ export function createMessageFetchFeature({
             if (rawList && (!fromAuto || isAutoFetching || rawList.length)) {
                 let list = fetchAll ? rawList : filterFetchedMemberMessages(rawList);
                 if (currentFetchStopKey && rawList.length) {
-                    const stopIndex = list.findIndex(m => buildFetchMessageKey(m) === currentFetchStopKey);
-                    if (stopIndex >= 0) {
-                        list = list.slice(0, stopIndex);
-                        currentFetchStoppedAtPrevious = true;
-                    } else if (boundaryTime && rawList.some(m => {
-                        const timestamp = getFetchMessageTimestamp(m);
-                        return timestamp > 0 && timestamp < boundaryTime;
-                    })) {
-                        list = list.filter(m => getFetchMessageTimestamp(m) >= boundaryTime);
-                        currentFetchStoppedAtPrevious = true;
-                    }
+                    const trimmed = trimFetchBoundary(list, currentFetchStopKey, content);
+                    list = trimmed.list;
+                    currentFetchStoppedAtPrevious = trimmed.reached;
                 }
 
                 if (currentFetchStoppedAtPrevious) {
@@ -1404,12 +1643,7 @@ export function createMessageFetchFeature({
                     if (!lastNextTime) currentFetchStoppedAtPrevious = true;
                 }
 
-                list = list.filter(message => {
-                    const key = buildFetchMessageKey(message);
-                    if (fetchedRoomHistoryKeys.has(key)) return false;
-                    fetchedRoomHistoryKeys.add(key);
-                    return true;
-                });
+                list = list.filter(message => acceptFetchMessage(fetchedRoomHistoryKeys, message));
                 allFetchedMsgs.push(...list);
                 document.getElementById('fetch-empty-state')?.remove();
                 if (!allFetchedMsgs.length) {
@@ -1430,6 +1664,7 @@ export function createMessageFetchFeature({
                         timeText = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
                     }
                     statusEl.innerHTML = `已抓取 <b style="color:var(--primary)">${allFetchedMsgs.length}</b> 条 <span style="margin-left:5px; ">${timeText}</span>`;
+                    if (content?.nimFallback) statusEl.append(window.YayaRendererUtils.t(' 云信'));
                     if (pausedAtEmptyPages) {
                         const nextProbe = new Date(lastNextTime).toLocaleString();
                         statusEl.append(window.YayaRendererUtils.t(` 连续 ${ROOM_HISTORY_EMPTY_RANGE_DAYS} 天未查到消息，已暂停。点击“加载全部”可从 ${nextProbe} 继续`));
@@ -1456,19 +1691,23 @@ export function createMessageFetchFeature({
                             }
                         }
 
-                        if (typeof body === 'string' && (body.startsWith('{') || body.startsWith('['))) {
-                            const json = JSON.parse(body);
-
-                            if (m.msgType === 'text') txt = replaceTencentEmoji(json.text);
-                            else if (m.msgType === 'image') txt = `[图片] 链接请见下方`;
-                            else if (m.msgType === 'reply') txt = `回复: ${json.text}`;
-                            else if (m.msgType === 'express') txt = `[表情]`;
+                        if ((body && typeof body === 'object') || (typeof body === 'string' && (body.startsWith('{') || body.startsWith('[')))) {
+                            const json = typeof body === 'string' ? JSON.parse(body) : body;
+                            const type = String(m.msgType || json.messageType || '').toUpperCase();
+                            if (type === 'NIM_UNKNOWN') txt = json.text || '[未识别消息]';
+                            else if (type.startsWith('FLIPCARD')) txt = '[翻牌]';
+                            else if (type === 'TEXT') txt = replaceTencentEmoji(json.text || '');
+                            else if (type === 'IMAGE') txt = '[图片]';
+                            else if (type === 'VIDEO') txt = '[视频]';
+                            else if (type === 'AUDIO') txt = '[语音]';
+                            else if (type === 'REPLY' || type === 'GIFTREPLY') txt = '回复: ' + (json.text || json.replyInfo?.text || json.giftReplyInfo?.text || '');
+                            else if (type === 'EXPRESS' || type === 'EXPRESSIMAGE') txt = '[表情]';
                             else if (m.msgType === 'SHARE_LIVE' || (json && json.messageType === 'SHARE_LIVE')) {
                                 const info = json.shareInfo || {};
                                 txt = `[直播分享] ${info.shareTitle || '点击查看'}`;
                             }
 
-                            else if (m.msgType === 'LIVEPUSH' || m.msgType === 'live_push') {
+                            else if (type === 'LIVEPUSH' || type === 'LIVE_PUSH') {
                                 const info = json.livePushInfo || json;
                                 const liveTitle = info.liveTitle || '直播';
                                 const liveId = info.liveId;
@@ -1538,18 +1777,18 @@ export function createMessageFetchFeature({
 
                     const time = new Date(m.msgTime).toLocaleString();
                     const nameColor = isMember ? '#FB7299' : '#333333';
-                    const safeTxt = String(txt).replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    const safeTxt = escapeFetchHtml(txt);
 
                     const displayName = m.senderName || (m.extInfo && (typeof m.extInfo === 'string' ? JSON.parse(m.extInfo) : m.extInfo).user.nickName) || '未知用户';
                     const idDisplay = (senderId && String(senderId) !== '0')
-                        ? `<span style="color:#999; font-size:10px; margin-left:6px; ">(ID:${senderId})</span>`
+                        ? `<span style="color:#999; font-size:10px; margin-left:6px; ">(ID:${escapeFetchHtml(senderId)})</span>`
                         : '';
 
 
                     return `<div class="msg-item" style="padding:8px 0; border-bottom:1px solid #eee; font-size:13px;">
     <div style="color:#999; font-size:11px; margin-bottom:2px; display:flex; align-items:center;">
     <span style="margin-right: 5px;">${time}</span>
-    <span style="color:${nameColor}; font-weight:${isMember ? 'bold' : 'normal'}">${displayName}</span>
+    <span style="color:${nameColor}; font-weight:${isMember ? 'bold' : 'normal'}">${escapeFetchHtml(displayName)}</span>
     ${idDisplay}
     </div>
     <div style="color:#333; line-height:1.4; word-break: break-all;">
@@ -1695,12 +1934,16 @@ export function createMessageFetchFeature({
             const messageDate = new Date(sortTime);
             const pad = (value) => String(value).padStart(2, '0');
             const timeStr = `${messageDate.getFullYear()}-${pad(messageDate.getMonth() + 1)}-${pad(messageDate.getDate())} ${pad(messageDate.getHours())}:${pad(messageDate.getMinutes())}:${pad(messageDate.getSeconds())}`;
-            const exportKey = buildFetchExportKey(m, exportUserId, rawBody);
+            const legacyKey = buildFetchExportKey(m, exportUserId, rawBody);
+            const { server, client } = messageIds(m);
+            const exportKey = server || client
+                ? 'room:' + source.channelId + ':' + (server ? 's:' + server : 'c:' + client) : legacyKey;
 
             exportEntries.push({
                 ...window.YayaMessageRoomFilter.getMessageRoomMetadata(source),
                 schemaVersion: 1,
                 key: exportKey,
+                ...(server || client ? { msgIdServer: server, msgIdClient: client, legacyKey } : {}),
                 sortTime,
                 timeStr,
                 messageType: String(structuredContent?.messageType || m.msgType || 'TEXT'),
@@ -1716,8 +1959,16 @@ export function createMessageFetchFeature({
         return exportEntries;
     }
 
+    let activeExport = null;
+
     async function exportMsgsToJsonl() {
         if (allFetchedMsgs.length === 0) return showToast('没有消息可导出');
+        const serverId = currentFetchedServerId;
+        const fetchAll = currentFetchedFetchAllMode;
+        const token = currentFetchedToken;
+        const generation = autoMessageFetchAccountGeneration;
+        const previous = currentFetchStopKey;
+        const next = !previous || currentFetchStoppedAtPrevious ? extendBoundary(previous, allFetchedMsgs) : '';
         const exportEntries = buildFetchExportEntries(allFetchedMsgs, {
             channelId: currentFetchedChannelId, roomType: currentFetchedRoomType
         });
@@ -1728,7 +1979,18 @@ export function createMessageFetchFeature({
         const exportFolderName = exportMeta.memberName;
         const exportFileName = `${exportMeta.exportPrefix}-${exportMeta.channelId}.jsonl`;
         const exportBtn = document.getElementById('btn-export-jsonl');
-        const originalBtnText = exportBtn.innerText;
+        const batch = allFetchedMsgs;
+        const originalBtnText = activeExport?.originalBtnText ?? exportBtn.innerText;
+        const ticket = { originalBtnText };
+        activeExport = ticket;
+        const restoreButton = () => {
+            if (activeExport !== ticket) return;
+            activeExport = null;
+            exportBtn.innerText = originalBtnText;
+            exportBtn.style.backgroundColor = "";
+            exportBtn.style.color = "";
+            exportBtn.disabled = isAutoFetching || !allFetchedMsgs.length;
+        };
         const box = document.getElementById('msg-result');
         const tip = document.createElement('div');
         tip.style.cssText = "text-align:center; color:#28a745; margin-top:10px; font-weight:bold; padding:5px; border:1px solid #28a745; border-radius:4px; background:rgba(40,167,69,0.1);";
@@ -1747,13 +2009,13 @@ export function createMessageFetchFeature({
                 throw new Error((res && res.msg) || '导出失败');
             }
 
-            if (allFetchedMsgs.length > 0) {
-                saveFetchBoundary(
-                    currentFetchedServerId || document.getElementById('tool-server').value.trim(),
-                    currentFetchedChannelId || document.getElementById('tool-channel').value.trim(),
-                    currentFetchedFetchAllMode,
-                    allFetchedMsgs[0]
-                );
+            if (next && generation === autoMessageFetchAccountGeneration && token === getAppToken()
+                && loadFetchBoundary(serverId, selectedChannelId, fetchAll) === previous) {
+                saveFetchBoundary(serverId, selectedChannelId, fetchAll, next);
+            }
+            if (activeExport !== ticket || batch !== allFetchedMsgs || generation !== autoMessageFetchAccountGeneration || token !== getAppToken()) {
+                restoreButton();
+                return;
             }
 
             const displayPath = res.path || exportFileName;
@@ -1766,11 +2028,10 @@ export function createMessageFetchFeature({
             box.appendChild(tip);
 
             setTimeout(() => {
-                exportBtn.innerText = originalBtnText;
-                exportBtn.style.backgroundColor = "";
-                exportBtn.style.color = "";
-                exportBtn.disabled = false;
                 tip.remove();
+                if (activeExport !== ticket) return;
+                restoreButton();
+                if (batch !== allFetchedMsgs || generation !== autoMessageFetchAccountGeneration || token !== getAppToken()) return;
 
                 if (res.changed) {
                     switchView('messages');
@@ -1790,10 +2051,7 @@ export function createMessageFetchFeature({
                 }
             }, 600);
         } catch (error) {
-            exportBtn.innerText = originalBtnText;
-            exportBtn.style.backgroundColor = "";
-            exportBtn.style.color = "";
-            exportBtn.disabled = false;
+            restoreButton();
             showToast(`导出失败: ${error.message}`);
         }
     }

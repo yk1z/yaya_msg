@@ -115,7 +115,7 @@
             const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
             container.scrollTo({
                 top: Math.max(0, Math.min(targetTop, maxTop)),
-                behavior: 'smooth'
+                behavior: getArt()?.video?.playbackRate > 1 ? 'instant' : 'smooth'
             });
             return true;
         }

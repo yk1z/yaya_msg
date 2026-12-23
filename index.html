@@ -7,6 +7,33 @@
     <meta name="yaya-web-build" content="__YAYA_BUILD_VERSION__">
     <meta http-equiv="Content-Security-Policy"
         content="default-src 'self' file: https: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' file: https: data: blob:; media-src 'self' file: https: http: data: blob:; connect-src 'self' file: https: http: ws: wss: data: blob:; font-src 'self' data:;">
+    <script>
+        if (/^https?:$/.test(location.protocol) && ['/', '/index.html'].includes(location.pathname)) {
+            const avatar = new Image();
+            avatar.alt = '';
+            avatar.dataset.preview = '';
+            avatar.fetchPriority = 'high';
+            avatar.referrerPolicy = 'no-referrer';
+            const endpoint = 'https://i.gnz.hk/avatars/viewer.webp';
+            const key = 'yy.viewer.photo.v2';
+            let source = endpoint;
+            try {
+                const cookie = name => document.cookie.match(new RegExp('(?:^|; *)' + name + '=([^;]+)'))?.[1] || '';
+                const saved = JSON.parse(localStorage.getItem(key) || 'null');
+                if (saved && saved.session && saved.session === cookie('__Host-yy_view') &&
+                    saved.rev === cookie('yy_avatar_rev') && Date.now() - saved.time < 1800000 &&
+                    saved.time <= Date.now() && typeof saved.data === 'string' && saved.data.length < 180000 &&
+                    /^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(saved.data)) {
+                    source = saved.data;
+                    avatar.dataset.version = saved.version;
+                } else if (saved) {
+                    localStorage.removeItem(key);
+                }
+            } catch {}
+            avatar.src = source;
+            window.yayaHomePreview = avatar;
+        }
+    </script>
     <title>牙牙消息</title>
     <script>
         if (/^https?:$/.test(location.protocol) && /^\/vod\/?$/.test(location.pathname)) {
@@ -22,6 +49,7 @@
     <link rel="stylesheet" href="style.css?v=__YAYA_BUILD_VERSION__">
     <link rel="stylesheet" href="./src/renderer/netface.css?v=__YAYA_BUILD_VERSION__">
     <link rel="stylesheet" href="./src/web/web-overrides.css?v=__YAYA_BUILD_VERSION__">
+    <link rel="stylesheet" href="./src/web/yy-nav-v1.css?v=__YAYA_BUILD_VERSION__">
     <link rel="stylesheet" href="./src/web/pocket-home.css?v=__YAYA_BUILD_VERSION__">
 
     <script src="./src/renderer/renderer-utils.js?v=__YAYA_BUILD_VERSION__"></script>

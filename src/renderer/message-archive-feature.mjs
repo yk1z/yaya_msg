@@ -505,7 +505,7 @@ export function createMessageArchive({
         const costDisplay = window.YayaGiftPricing.isScoringGift(giftInfo)
             ? `<span style="margin-left:5px; color:#fa8c16; font-weight:bold;">${window.YayaGiftPricing.giftScoreText(giftInfo, { rules: window.YayaGiftPriceSnapshot.rules })}</span>` : unitCost !== null
             ? `<span style="margin-left:5px; color:#fa8c16; font-weight:bold;">${unitCost * giftNum} 🍗</span>`
-            : '<span style="margin-left:5px; color:var(--text-sub);">价格待核</span>';
+            : `<span data-pending-gift-id="${escapeHtml(giftInfo.giftId || giftInfo.id || '')}" data-pending-gift-name="${escapeHtml(giftInfo.giftName || giftInfo.name || '')}" data-pending-gift-count="${giftNum}" style="margin-left:5px; color:var(--text-sub);">价格待核</span>`;
 
         return `
             <div class="mb-2" data-gift-id="${escapeHtml(giftInfo.giftId || giftInfo.id || '')}" data-gift-name="${escapeHtml(giftName)}" data-gift-num="${giftNum}" data-gift-is-score="${window.YayaGiftPricing.isScoringGift(giftInfo) ? '1' : '0'}" data-gift-message-cost="${giftPrice.basis === 'message' ? unitCost : ''}" style="display:flex; align-items:center; background:#fff0f6; padding:6px 8px; border-radius:6px; border:1px solid #ffadd2; max-width: 300px;">

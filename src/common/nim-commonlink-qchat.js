@@ -493,7 +493,10 @@ function buildQChatMessageProperties(options) {
 }
 
 function normalizeIncomingMessage(body) {
-    const properties = decodeProperties(body);
+    return normalizeMessageProperties(decodeProperties(body));
+}
+
+function normalizeMessageProperties(properties) {
     return {
         serverId: properties.get(1) || '',
         channelId: properties.get(2) || '',
@@ -936,6 +939,27 @@ class NimCommonlinkQChatClient {
             '取消成员房间订阅失败'
         );
         return { success: true, failed: response.body?.length ? parseSubscriptionFailedList(response.body, visitor) : [] };
+    }
+
+    async getHistoryMessages({
+        serverId = this.serverId, channelId = this.channelId,
+        beginTime = 0, endTime = 0, excludeMsgId, limit = 100, reverse = false
+    } = {}) {
+        if (!this.connected || !this.qchatSession?.connected) throw new Error('成员房间连接已断开');
+        const ids = [serverId, channelId];
+        if (excludeMsgId !== undefined) ids.push(excludeMsgId);
+        if (ids.some(id => !(typeof id === 'string' || Number.isSafeInteger(id)) || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n)
+            || ![beginTime, endTime].every(time => Number.isSafeInteger(time) && time >= 0)
+            || (endTime !== 0 && beginTime > endTime)
+            || !Number.isInteger(limit) || limit < 1 || limit > 100 || typeof reverse !== 'boolean') {
+            throw new Error('成员房间历史查询参数无效');
+        }
+        const response = await this.qchatSession.request(24, 16, encodeProperties({
+            1: serverId, 2: channelId, 3: beginTime, 4: endTime,
+            5: excludeMsgId, 6: limit, 7: reverse ? 1 : 0
+        }), '读取成员房间历史消息失败');
+        const { values } = readPropertyList(response.body);
+        return values.map(normalizeMessageProperties);
     }
 
     async sendMessage(options = {}) {

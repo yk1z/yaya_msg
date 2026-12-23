@@ -15,6 +15,7 @@ let NodeMediaServerCtor = null;
 const { reportIgnoredError } = require('../../common/error-utils');
 const settingsService = require('./settings-service');
 
+const REMOTE_MEDIA_PROTOCOLS = 'file,http,https,tcp,tls,crypto,rtmp,rtmps,httpproxy';
 const activeCommands = new Map();
 const recordCommands = new Map();
 const liveRecordSessions = new Map();
@@ -354,12 +355,15 @@ function removeMediaFileWithRetry(filePath) {
     retryTimer.unref?.();
 }
 
-function getClipErrorMessage(error, timedOut = false) {
+function getClipErrorMessage(error, timedOut = false, stderr = '') {
     if (timedOut) {
         return '连接视频源超时，请确认回放仍可播放后重试';
     }
 
     const message = String(error?.message || '').toLowerCase();
+    if (/protocol\s+['"]?httpproxy['"]?\s+not on whitelist/i.test(message + '\n' + stderr)) {
+        return 'FFmpeg 未允许 HTTP 代理协议，请检查 HTTP_PROXY 和 HTTPS_PROXY 设置后重试';
+    }
     if (/\b(401|403)\b|forbidden|unauthorized/.test(message)) {
         return '视频地址已失效，请重新打开回放后重试';
     }
@@ -669,7 +673,7 @@ function convertCompatVod(sourceUrl, outputPath, cacheKey) {
                 '-reconnect_on_network_error', '1',
                 '-reconnect_on_http_error', '429,5xx',
                 '-reconnect_delay_max', '5',
-                '-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps'
+                '-protocol_whitelist', REMOTE_MEDIA_PROTOCOLS
             ])
             .outputOptions([
                 '-y',
@@ -1371,7 +1375,7 @@ function startRecord(event, {
     );
     const isRtmpSource = /^rtmps?:\/\//i.test(sourceUrl);
     const recordInputOptions = [
-        '-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps',
+        '-protocol_whitelist', REMOTE_MEDIA_PROTOCOLS,
         '-rw_timeout', String(CLIP_READ_TIMEOUT_US)
     ];
     if (!isRtmpSource) {
@@ -1656,9 +1660,9 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
         replyMediaEvent(event, 'download-status', { taskId, msg, status, ...extra });
     };
 
-    const fail = (error) => {
+    const fail = (error, _stdout, stderr) => {
         if (isActive()) console.error('切片下载失败:', error);
-        complete('error', getClipErrorMessage(error));
+        complete('error', getClipErrorMessage(error, false, stderr));
     };
 
     if (remoteHls) {
@@ -1715,7 +1719,7 @@ async function clipVod(event, { url, fileName, startTime, duration, taskId, save
     const remoteHttp = /^https?:\/\//i.test(sourceUrl);
     const inputOptions = [
         '-rw_timeout', String(CLIP_READ_TIMEOUT_US),
-        '-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps'
+        '-protocol_whitelist', REMOTE_MEDIA_PROTOCOLS
     ];
 
     if (!remoteHls) {
@@ -2284,7 +2288,7 @@ function downloadVod(event, { url, fileName, taskId, savePath }) {
     }
 
     const runDirectFfmpegDownload = (targetUrl, existingTask = null) => {
-        const inputOptions = ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto,rtmp,rtmps'];
+        const inputOptions = ['-protocol_whitelist', REMOTE_MEDIA_PROTOCOLS];
         if (isRemoteHlsUrl(targetUrl)) {
             inputOptions.push('-http_persistent', '1', '-http_multiple', '1');
         }

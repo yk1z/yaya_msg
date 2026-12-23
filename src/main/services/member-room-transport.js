@@ -387,9 +387,23 @@ function createMemberRoomTransport(createClient = createNimCommonlinkQChatClient
                     throw error;
                 }
             },
+            async readHistory({ serverId = options.serverId, channelId = options.channelId, beginTime = 0, endTime, excludeMsgId, limit = 100 }) {
+                const target = keyOf({ serverId, channelId });
+                const active = session;
+                const subscribed = () => facade.connected && session === active && consumer.accepted.has(target);
+                if (!subscribed()) throw new Error('成员房间未订阅');
+                const rows = await active.client.getHistoryMessages({
+                    serverId, channelId, beginTime, endTime, excludeMsgId, reverse: false, limit
+                });
+                if (!subscribed() || !Array.isArray(rows) || rows.some(row => keyOf(row) !== target)) {
+                    throw new Error('成员房间历史消息已失效');
+                }
+                return rows;
+            },
             sendMessage(payload) {
                 if (!facade.connected) throw new Error('成员房间连接已失效');
-                if (options.authorizeText && payload.type === 'text' && keyOf(payload) === keyOf(options)) {
+                if (options.authorizeText && keyOf(payload) === keyOf(options)
+                    && (payload.type === 'text' || (payload.type === 'custom' && consumer.accepted.has(keyOf(payload))))) {
                     return options.authorizeText().then(() => {
                         if (!facade.connected) throw new Error('成员房间连接已失效');
                         return session.client.sendMessage(payload);

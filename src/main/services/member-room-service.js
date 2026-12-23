@@ -1,6 +1,7 @@
 'use strict';
 
 const { createSharedMemberRoomClient } = require('./member-room-transport');
+const { createRoomHistorySessionPool } = require('./room-history-session-pool');
 const { buildDeletePayload, buildReplyOptions, buildSendOptions } = require('../../common/member-room-message');
 const { applyCustomSenderProfile } = require('../../common/sender-profile');
 const pocketService = require('./pocket-service');
@@ -13,6 +14,20 @@ const connections = new Map();
 const pendingConnectionIds = new Map();
 const observedSenders = new WeakSet();
 const postingPermissions = new WeakMap();
+const roomHistorySessions = createRoomHistorySessionPool({
+    getToken: () => settingsService.getToken(),
+    async createClient({ token, serverId, channelId }) {
+        const credentials = await pocketService.invoke('get-nim-login-info', { token, pa: generatePa() });
+        if (!credentials?.success) {
+            throw Object.assign(new Error('云信登录不可用'), { code: 'ROOM_HISTORY_LOGIN_UNAVAILABLE' });
+        }
+        return createSharedMemberRoomClient({
+            appKey: MEMBER_ROOM_APP_KEY, account: credentials.account || credentials.accid,
+            token: credentials.token, serverId, channelId
+        });
+    }
+});
+settingsService.onAuthChange?.(() => roomHistorySessions.closeAll());
 
 async function observeRoomInfo(sender, payload, fetchInfo) {
     const observation = { roomView: payload.roomView, channelId: String(payload.channelId), token: payload.token };
@@ -164,6 +179,7 @@ async function connectMemberRoom(sender, payload = {}) {
         serverId,
         channelId,
         pocketToken,
+        roomView,
         account,
         userInfo,
         client,
@@ -193,6 +209,103 @@ async function connectMemberRoom(sender, payload = {}) {
         if (isCurrentConnection(sender.id, connectionId)) connections.delete(sender.id);
         client.destroy();
         throw error;
+    }
+}
+
+async function readMemberRoomHistory(sender, payload = {}) {
+    const room = connections.get(sender.id);
+    const current = () => room && room.sender === sender && connections.get(sender.id) === room
+        && room.connectionId === payload.connectionId && room.channelId === String(payload.channelId)
+        && room.serverId === String(payload.serverId) && room.pocketToken === settingsService.getToken()
+        && room.client.connected && !sender.isDestroyed()
+        && room.roomView === (payload.roomView || '');
+    if (!current()) return { success: false, stale: true };
+    try {
+        const rows = await room.client.readHistory({
+            beginTime: payload.beginTime, endTime: payload.endTime, excludeMsgId: payload.excludeMsgId
+        });
+        if (!current()) return { success: false, stale: true };
+        if (!Array.isArray(rows) || rows.some(m => String(m.serverId) !== room.serverId
+            || String(m.channelId) !== room.channelId)) return { success: false };
+        return { success: true, rows };
+    } catch {
+        return { success: false, stale: !current() };
+    }
+}
+
+async function fetchRoomHistoryFallback(sender, payload = {}) {
+    const token = settingsService.getToken();
+    const current = () => token && token === payload.token && token === settingsService.getToken() && !sender.isDestroyed();
+    const stale = { success: false, msg: '账号已切换，请重新抓取' };
+    if (!current()) return stale;
+    const serverId = normalizeId(payload.serverId, '服务器 ID');
+    const channelId = normalizeId(payload.channelId, '频道 ID');
+    const cursor = Number(payload.nextTime || 0);
+    if (!Number.isSafeInteger(cursor) || cursor < 0) return { success: false, msg: '历史消息游标无效' };
+    if (cursor === 1) return { success: false, msg: '已到云信时间范围边界，请使用口袋接口确认历史完整性' };
+    const endTime = cursor ? cursor - 1 : Date.now();
+    try {
+        return await roomHistorySessions.run(sender, { token, serverId, channelId }, async client => {
+            let rows = await client.readHistory({ serverId, channelId, endTime, limit: 100 });
+            if (!current()) return stale;
+            const validRows = (items, end) => Array.isArray(items) && items.every(row => String(row.serverId) === serverId
+                && String(row.channelId) === channelId && Number.isSafeInteger(Number(row.time)) && row.time > 0 && row.time <= end);
+            if (!validRows(rows, endTime)) {
+                return { success: false, msg: '云信历史消息校验失败' };
+            }
+            if (!rows.length) return { success: false, msg: '云信未返回更早消息，无法确认历史完整性，请稍后重试口袋接口' };
+            rows = rows.slice().sort((a, b) => Number(b.time) - Number(a.time));
+            const oldest = Number(rows.at(-1).time);
+            if (rows.length >= 100 && Number(rows[0].time) !== oldest) {
+                return { success: true, rows: rows.filter(row => Number(row.time) > oldest), nextTime: oldest + 1, pageFloor: oldest };
+            }
+            if (rows.length >= 100) {
+                const seen = new Set(rows.map(row => String(row.msgIdServer || '')));
+                if (seen.size !== rows.length || rows.some(row => !/^[1-9]\d{0,18}$/.test(String(row.msgIdServer || '')))) {
+                    return { success: false, msg: '云信同时间戳消息缺少唯一 ID，已停止推进抓取位置，请稍后重试' };
+                }
+                let last = rows.at(-1);
+                for (let page = 0; ; page++) {
+                    const excludeMsgId = String(last.msgIdServer || '');
+                    if (page >= 100 || !/^[1-9]\d{0,18}$/.test(excludeMsgId)) {
+                        return { success: false, msg: '云信同时间戳消息无法完整分页，已停止推进抓取位置，请稍后重试' };
+                    }
+                    const more = await client.readHistory({ serverId, channelId, endTime: oldest, excludeMsgId, limit: 100 });
+                    if (!current()) return stale;
+                    if (!validRows(more, oldest)) return { success: false, msg: '云信历史消息校验失败' };
+                    const tied = more.filter(row => Number(row.time) === oldest);
+                    if (tied.some(row => !row.msgIdServer || seen.has(String(row.msgIdServer)))) {
+                        return { success: false, msg: '云信同时间戳分页未前进，已停止推进抓取位置，请稍后重试' };
+                    }
+                    for (const row of tied) seen.add(String(row.msgIdServer));
+                    rows.push(...tied);
+                    if (more.length < 100 || more.some(row => Number(row.time) < oldest)) break;
+                    last = more.at(-1);
+                }
+            }
+            return { success: true, rows, nextTime: oldest, pageFloor: oldest };
+        });
+    } catch (error) {
+        if (!current()) return stale;
+        if (['ROOM_HISTORY_SESSION_CLOSED', 'ROOM_HISTORY_LOGIN_UNAVAILABLE', 'ROOM_HISTORY_SUBSCRIPTION_FAILED'].includes(error?.code)) {
+            return { success: false, msg: error.message };
+        }
+        if (Number(error?.code) === 403) {
+            const ownerId = String(payload.ownerId || '').trim();
+            if (/^[1-9]\d{0,31}$/.test(ownerId)) {
+                try {
+                    const followed = await getScheduleFollowedIds(token);
+                    if (!current()) return stale;
+                    if (!followed.has(ownerId)) {
+                        return { success: false, msg: '请先在口袋48关注该成员，再重新抓取消息' };
+                    }
+                } catch {
+                    if (!current()) return stale;
+                }
+            }
+            return { success: false, msg: '云信拒绝访问该频道（403），请稍后重试' };
+        }
+        return { success: false, msg: '云信历史消息暂不可用，请稍后重试' };
     }
 }
 
@@ -348,6 +461,7 @@ async function deleteMemberRoomMessage(senderId, payload = {}) {
 }
 
 function closeAllMemberRoomConnections() {
+    roomHistorySessions.closeAll();
     for (const { client } of connections.values()) client.destroy();
     connections.clear();
     pendingConnectionIds.clear();
@@ -355,6 +469,8 @@ function closeAllMemberRoomConnections() {
 
 module.exports = {
     observeRoomInfo,
+    readMemberRoomHistory,
+    fetchRoomHistoryFallback,
     identifyScheduleAccount,
     getScheduleFollowedIds,
     sendScheduledRoomMessage,

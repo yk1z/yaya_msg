@@ -1490,7 +1490,8 @@
             if (!isCurrent()) return;
             url = normalizePlaybackUrl(url);
             const replayId = String(liveId || '').trim();
-            const rememberReplay = Boolean(replayId && !isLiveContent && window.desktop && window.desktop.platform !== 'web');
+            const desktopReplay = !isLiveContent && window.desktop && window.desktop.platform !== 'web';
+            const rememberReplay = Boolean(replayId && desktopReplay);
             const useDetachedLiveDanmu = isLiveContent && window.desktop?.isLiveWindow;
             const reconnectingArt = isLiveContent && chatroomId && autoRecoveryAttempt > 0 && window.desktop?.platform !== 'web'
                 ? getArt() : null;
@@ -1626,7 +1627,7 @@
                 subtitleOffset: false,
                 pip: !isLiveContent && window.desktop?.platform === 'web',
                 flip: false,
-                playbackRate: !isLiveContent,
+                playbackRate: !isLiveContent && !desktopReplay,
                 aspectRatio: false,
                 contextmenu: [],
                 subtitle: {
@@ -1643,7 +1644,28 @@
                         backgroundColor: 'transparent'
                     }
                 },
-                settings: [{
+                settings: [...(desktopReplay ? [{
+                    name: 'playback-rate',
+                    html: '播放速度',
+                    tooltip: '正常',
+                    width: 200,
+                    selector: [0.5, 1, 1.5, 2, 5].map(value => ({
+                        name: `playback-rate-${value}`,
+                        value,
+                        html: value === 1 ? '正常' : String(value),
+                        default: value === 1
+                    })),
+                    onSelect(item) {
+                        nextArt.playbackRate = item.value;
+                        return item.html;
+                    },
+                    mounted() {
+                        this.on('video:ratechange', () => {
+                            const selected = this.setting.find(`playback-rate-${this.playbackRate}`);
+                            if (selected) this.setting.check(selected);
+                        });
+                    }
+                }] : []), {
                     html: '字幕颜色',
                     width: 250,
                     tooltip: '白色',
@@ -1782,7 +1804,7 @@
                     margin: [10, '25%'],
                     antiOverlap: true,
                     useWorker: true,
-                    synchronousPlayback: false,
+                    synchronousPlayback: !isLiveContent,
                     emitter: isLiveContent,
                     maxLength: 100,
                     lockTime: 2,
@@ -1994,6 +2016,31 @@
                 };
                 nextArt.on('video:timeupdate', syncTimelinePosition);
                 nextArt.on('video:seeked', syncTimelinePosition);
+                if (!isLiveContent && !clearAuxPanels) {
+                    const video = nextArt.video;
+                    let timelineFrame = 0;
+                    const stopTimeline = () => {
+                        if (timelineFrame) cancelAnimationFrame(timelineFrame);
+                        timelineFrame = 0;
+                    };
+                    const tickTimeline = () => {
+                        timelineFrame = 0;
+                        if (video.paused || video.ended || video.playbackRate <= 1 || getArt() !== nextArt) return;
+                        if (!video.seeking) syncTimelinePosition();
+                        timelineFrame = requestAnimationFrame(tickTimeline);
+                    };
+                    const updateTimeline = () => {
+                        stopTimeline();
+                        tickTimeline();
+                    };
+                    nextArt.on('video:playing', updateTimeline);
+                    nextArt.on('video:ratechange', updateTimeline);
+                    nextArt.on('video:pause', stopTimeline);
+                    nextArt.on('video:waiting', stopTimeline);
+                    nextArt.on('video:ended', stopTimeline);
+                    nextArt.on('destroy', stopTimeline);
+                    updateTimeline();
+                }
                 syncTimelinePosition();
                 const playPromise = nextArt.play();
                 if (playPromise && typeof playPromise.catch === 'function') {

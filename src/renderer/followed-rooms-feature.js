@@ -40,16 +40,17 @@
         let followedRoomContextMenu = null;
         let followedRoomContextTarget = null;
         let followedRoomNotificationTimer = null;
-        let followedRoomNotificationRunning = false;
+        const deletedPreviewIds = new Set();
         let followedRoomNotificationEnabled = false;
         let followedRoomNotificationGeneration = 0;
+        const matchesMember = window.YayaRendererFeatures.memberRoomRealtime?.createMemberFilter?.(getMemberData);
         let notificationRealtime = null;
+        let notificationRoomNames = null;
         let notificationWork = Promise.resolve();
-        let requestNotificationCatchup = null;
-        let notificationCatchupPending = false;
+        let notificationStartTime = 0;
+        let notificationFloors = new Map();
         let followedTeamDiscoveryAt = 0;
         let followedTeamDiscoveryPromise = null;
-        const followedNotificationServerDetailCache = new Map();
         window.allFollowedIds = window.allFollowedIds || new Set();
         window.followedTeamIds = window.followedTeamIds || new Set();
         const FOLLOWED_CUSTOM_ORDER_KEY = 'yaya_followed_custom_order';
@@ -57,7 +58,6 @@
         const FOLLOWED_NOTIFICATION_ROOMS_KEY = 'yaya_followed_notification_rooms';
         const FOLLOWED_NOTIFICATION_CURSORS_KEY = 'yaya_followed_notification_cursors';
         const FOLLOWED_TEAM_RELATIONS_KEY = 'yaya_followed_team_relations';
-        const FOLLOWED_NOTIFICATION_POLL_INTERVAL = 2000;
         const FOLLOWED_ACCOUNT_SETTING_KEYS = new Set([
             FOLLOWED_CUSTOM_ORDER_KEY,
             FOLLOWED_PINNED_CHANNELS_KEY,
@@ -544,72 +544,6 @@
             return replaceTencentEmoji(parseFollowedPreviewText(message.bodys || message.msgContent || message.content || ''));
         }
 
-        async function fetchFollowedRoomNotificationMessages(room, token, pa) {
-            const response = await ipcRenderer.invoke('fetch-room-messages', {
-                token,
-                pa,
-                serverId: room.serverId,
-                channelId: room.channelId,
-                nextTime: 0,
-                fetchAll: false
-            });
-            if (!response?.success || !response?.data?.content) {
-                throw new Error(response?.msg || '获取房间消息失败');
-            }
-            const content = response.data.content;
-            const list = content.messageList || content.message || [];
-            return Array.isArray(list) ? list : [];
-        }
-
-        async function runFollowedNotificationTasks(items, concurrency, worker) {
-            let nextIndex = 0;
-            const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-                while (nextIndex < items.length) {
-                    const item = items[nextIndex];
-                    nextIndex += 1;
-                    await worker(item);
-                }
-            });
-            await Promise.all(workers);
-        }
-
-        function getCachedFollowedNotificationRoomName(room) {
-            const detail = followedNotificationServerDetailCache.get(String(room.serverId || '').trim());
-            const channels = Array.isArray(detail?.channelInfoList) ? detail.channelInfoList : [];
-            const matchedChannel = channels.find(channel => (
-                String(channel.channelId || '') === String(room.channelId || '')
-            ));
-            return String(matchedChannel?.channelName || room.roomLabel).trim() || room.roomLabel;
-        }
-
-        async function getFollowedNotificationRoomName(room, token, pa) {
-            const serverId = String(room.serverId || '').trim();
-            if (!serverId) return room.roomLabel;
-
-            let detail = followedNotificationServerDetailCache.get(serverId);
-            if (!detail) {
-                try {
-                    const response = await ipcRenderer.invoke('fetch-seine-server-detail', {
-                        token,
-                        pa,
-                        serverId
-                    });
-                    if (response?.success && response.content) {
-                        detail = response.content;
-                        followedNotificationServerDetailCache.set(serverId, detail);
-                    }
-                } catch (error) {
-                    console.warn(`[口袋通知] 获取 ${room.memberName} 的真实房间名失败:`, error);
-                }
-            }
-
-            const channels = Array.isArray(detail?.channelInfoList) ? detail.channelInfoList : [];
-            const matchedChannel = channels.find(channel => (
-                String(channel.channelId || '') === String(room.channelId || '')
-            ));
-            return String(matchedChannel?.channelName || room.roomLabel).trim() || room.roomLabel;
-        }
-
         function enqueueNotificationWork(work) {
             const result = notificationWork.catch(() => {}).then(work);
             notificationWork = result.catch(error => console.warn('[口袋通知] 处理失败:', error));
@@ -623,409 +557,249 @@
                 && state.token === String(getAppToken() || '').trim();
         }
 
-        function syncNotificationRealtime(rooms) {
-            if (isWebRuntime()) return;
-            const signature = rooms.map(room => `${room.serverId}:${room.channelId}`).sort().join(',');
+        async function loadNotificationRoomNames(state, serverId) {
+            if (!isCurrentNotificationRealtime(state)) return;
+            const servers = state.nameCache;
+            const cached = servers.get(serverId);
+            if (cached?.loading || cached?.retryAt > Date.now()) return;
+            const entry = { names: cached?.names || new Map(), loading: true };
+            servers.set(serverId, entry);
+            try {
+                const response = await ipcRenderer.invoke('fetch-seine-server-detail', {
+                    serverId, token: state.token, pa: window.getPA?.() || null
+                });
+                const channels = response?.content?.channelInfoList;
+                if (!response?.success || !Array.isArray(channels)) return;
+                for (const channel of channels) {
+                    const name = String(channel?.channelName || '').trim();
+                    if (channel?.channelId && name) entry.names.set(String(channel.channelId), name);
+                }
+            } catch {
+                return;
+            } finally {
+                entry.loading = false;
+                entry.retryAt = Date.now() + 30000;
+            }
+        }
+
+        function warmNotificationRoomNames(state) {
+            const missing = new Set();
+            for (const room of state.rooms.values()) {
+                if (!state.nameCache.get(room.serverId)?.names.has(room.channelId)) missing.add(room.serverId);
+            }
+            const servers = missing.values();
+            async function worker() {
+                while (isCurrentNotificationRealtime(state)) {
+                    const next = servers.next();
+                    if (next.done) return;
+                    await loadNotificationRoomNames(state, next.value);
+                }
+            }
+            for (let i = 0; i < Math.min(3, missing.size); i++) void worker();
+        }
+
+        function getCachedFollowedNotificationRoomName(state, room) {
+            const entry = state.nameCache.get(room.serverId);
+            const name = entry?.names.get(room.channelId);
+            if (!name && entry && !entry.loading && entry.retryAt <= Date.now()) {
+                void loadNotificationRoomNames(state, room.serverId);
+            }
+            return name || room.roomLabel;
+        }
+
+        function syncNotificationRealtime() {
+            if (isWebRuntime() || !followedRoomNotificationEnabled || !getAppToken()) return;
+            const rooms = new Map();
+            for (const room of getFollowedNotificationRooms()) {
+                rooms.set(room.serverId + ':' + room.channelId, room);
+            }
+            const signature = JSON.stringify([...rooms].map(([key, room]) => [key, room.ownerId]).sort());
             if (notificationRealtime?.signature === signature && isCurrentNotificationRealtime(notificationRealtime)) return;
             const previous = notificationRealtime;
             notificationRealtime = null;
-            if (previous) void ipcRenderer.invoke('disconnect-room-notifications', { requestId: previous.id }).catch(() => {});
-            if (!rooms.length) return;
+            if (previous) {
+                for (const timer of previous.retries) clearTimeout(timer);
+                void ipcRenderer.invoke('disconnect-room-notifications', { requestId: previous.id }).catch(() => {});
+            }
+            if (!rooms.size) return;
             const cursors = readJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, {});
             const state = {
-                id: `notify_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-                signature, generation: followedRoomNotificationGeneration,
+                id: 'notify_' + Date.now() + '_' + Math.random().toString(36).slice(2),
+                signature, rooms, generation: followedRoomNotificationGeneration,
                 account: getFollowedNotificationAccountSuffix(), token: String(getAppToken() || '').trim(),
-                healthy: false, ownerFiltersReady: rooms.every(room => !!room.ownerId),
-                floors: new Map(rooms.map(room => [room.channelId, Number(cursors[room.channelId]?.msgTime) || Date.now()]))
+                floors: new Map(), retries: new Set(), delivered: new Map()
             };
+            if (notificationRoomNames?.account !== state.account || notificationRoomNames.token !== state.token) {
+                notificationRoomNames = { account: state.account, token: state.token, servers: new Map() };
+            }
+            state.nameCache = notificationRoomNames.servers;
             notificationRealtime = state;
-            void ipcRenderer.invoke('configure-room-notifications', {
-                requestId: state.id, rooms: rooms.map(({ serverId, channelId }) => ({ serverId, channelId }))
-            }).then(result => {
-                if (result?.success === false && isCurrentNotificationRealtime(state)) notificationRealtime = null;
-            }).catch(() => {
-                if (isCurrentNotificationRealtime(state)) notificationRealtime = null;
+            const subscriptions = [...rooms.values()].map(({ serverId, channelId }) => {
+                const enabledAt = notificationFloors.get(channelId) || notificationStartTime || Date.now();
+                const since = Math.max(enabledAt, Number(cursors[channelId]?.msgTime) || 0);
+                state.floors.set(channelId, since);
+                return { serverId, channelId, since };
             });
+            notificationFloors = state.floors;
+            const retry = () => {
+                if (!isCurrentNotificationRealtime(state)) return;
+                notificationRealtime = null;
+                clearTimeout(followedRoomNotificationTimer);
+                followedRoomNotificationTimer = setTimeout(syncNotificationRealtime, 10000);
+            };
+            void ipcRenderer.invoke('configure-room-notifications', {
+                requestId: state.id, rooms: subscriptions, history: true
+            }).then(result => { if (!result?.success) retry(); }, retry);
+            warmNotificationRoomNames(state);
         }
+
+        window.addEventListener('yaya:room-message-deleted', event => {
+            const { serverId, channelId, ids } = event.detail || {};
+            if (!Array.isArray(ids) || isWebRuntime()) return;
+            const key = serverId + ':' + channelId;
+            ids.forEach(id => deletedPreviewIds.add(key + ':' + id));
+            while (deletedPreviewIds.size > 2000) deletedPreviewIds.delete(deletedPreviewIds.values().next().value);
+        });
 
         ipcRenderer?.on?.('room-notification-status', (_event, payload = {}) => {
             const state = notificationRealtime;
             if (!isCurrentNotificationRealtime(state) || payload.requestId !== state.id) return;
-            const accepted = new Set((payload.accepted || []).map(room => `${room.serverId}:${room.channelId}`));
-            state.healthy = state.ownerFiltersReady && payload.status === 'connected'
-                && state.signature.split(',').every(key => accepted.has(key));
-            notificationCatchupPending = true;
-            requestNotificationCatchup?.();
+            if (payload.status === 'connected') {
+                const accepted = new Set((payload.accepted || []).map(room => room.serverId + ':' + room.channelId));
+                for (const [key, room] of state.rooms) room.subscribed = accepted.has(key);
+            } else {
+                for (const room of state.rooms.values()) room.subscribed = false;
+            }
         });
+
+        async function deliverRoomNotices(state, room, records, since, live, attempt = 0) {
+            if (!isCurrentNotificationRealtime(state)) return;
+            const floor = Math.max(state.floors.get(room.channelId), since);
+            const candidates = records.filter(record => record.msgTime >= floor
+                && matchesMember?.(room.ownerId, record.senderUserId, record.extInfo?.user));
+            if (!candidates.length) return;
+            const cursors = readJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, {});
+            const previous = cursors[room.channelId] || {};
+            const recent = state.delivered.get(room.channelId) || previous.recentMessages
+                || (previous.recentMessageKeys || []).map(key => [key]);
+            const known = new Set([previous.messageKey, ...recent.flat()].filter(Boolean));
+            const fresh = [];
+            const groups = [];
+            for (const record of candidates) {
+                const ids = getFollowedMessageKeys(record);
+                if (ids.some(id => known.has(id) || deletedPreviewIds.has(room.serverId + ':' + room.channelId + ':' + id))) continue;
+                ids.forEach(id => known.add(id));
+                fresh.push(record);
+                groups.push(ids);
+            }
+            if (!fresh.length) return;
+            const record = fresh[0];
+            if (room.roomType === 'small' && live) onSmallRoomNotification?.(record);
+            const senders = new Map();
+            for (const message of fresh) {
+                if (senders.has(message.senderUserId)) continue;
+                const isOwner = message.senderUserId === room.ownerId;
+                const name = getFollowedMessageSenderName(message, isOwner ? room.memberName : '成员');
+                senders.set(message.senderUserId, name + '：' + getFollowedMessagePreview(message));
+            }
+            const body = [...senders.values()].join('；');
+            let result;
+            try {
+                result = await ipcRenderer.invoke('show-system-notification', {
+                    title: room.memberName + ' · ' + getCachedFollowedNotificationRoomName(state, room),
+                    body, iconUrl: getFollowedMessageSenderAvatar(record) || (record.senderUserId === room.ownerId ? room.avatarUrl : ''),
+                    memberName: room.memberName, channelId: room.channelId, mainChannelId: room.mainChannelId,
+                    serverId: room.serverId, roomType: room.roomType,
+                    theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
+                });
+            } catch {
+                result = null;
+            }
+            if (!isCurrentNotificationRealtime(state)) return;
+            if (!result?.success) {
+                if (attempt < 2) {
+                    const timer = setTimeout(() => {
+                        state.retries.delete(timer);
+                        if (isCurrentNotificationRealtime(state)) {
+                            void enqueueNotificationWork(() => deliverRoomNotices(state, room, fresh, since, false, attempt + 1)).catch(() => {});
+                        }
+                    }, attempt === 0 ? 1000 : 3000);
+                    state.retries.add(timer);
+                }
+                return;
+            }
+            const delivered = groups.concat(recent).slice(0, 2048);
+            state.delivered.set(room.channelId, delivered);
+            cursors[room.channelId] = {
+                baseline: true,
+                messageKey: record.msgTime >= (previous.msgTime || 0) ? getFollowedMessageKey(record) : previous.messageKey,
+                msgTime: Math.max(Number(previous.msgTime) || 0, record.msgTime),
+                recentMessages: delivered.slice(0, 512)
+            };
+            writeJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, cursors);
+        }
 
         ipcRenderer?.on?.('room-notification-message', (_event, payload = {}) => {
             const state = notificationRealtime;
             if (!isCurrentNotificationRealtime(state) || payload.requestId !== state.id) return;
             void enqueueNotificationWork(async () => {
                 if (!isCurrentNotificationRealtime(state)) return;
-                const message = payload.message || {};
-                const room = getFollowedNotificationRooms().find(item => item.serverId === String(message.serverId)
-                    && item.channelId === String(message.channelId));
-                if (!room) return;
-                if (room.roomType === 'small' && room.channelId === String(getActiveFollowedChannel?.() || '')) {
-                    onSubscribedSmallRoomMessage?.(message);
+                const live = !Array.isArray(payload.messages);
+                const messages = live ? [payload.message] : payload.messages;
+                const first = messages[0];
+                if (!first) return;
+                const room = state.rooms.get(first.serverId + ':' + first.channelId);
+                if (!room || room.subscribed === false) return;
+                if (live && room.roomType === 'small' && room.channelId === String(getActiveFollowedChannel?.() || '')) {
+                    onSubscribedSmallRoomMessage?.(first);
                 }
-                if (!room.ownerId) return;
-                const normalized = window.YayaRendererFeatures.memberRoomRealtime?.normalize(message);
-                if (!normalized?.handled) { notificationCatchupPending = true; requestNotificationCatchup?.(); return; }
-                const record = normalized.record;
-                if (!record || String(record.senderUserId || record.senderId) === '121569667') return;
-                if (!record.senderUserId) { notificationCatchupPending = true; requestNotificationCatchup?.(1000); return; }
-                if (record.senderUserId !== room.ownerId) return;
-                const cursors = readJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, {});
-                const previous = cursors[room.channelId];
-                if (!previous || record.msgTime < state.floors.get(room.channelId)) return;
-                const keys = getFollowedMessageKeys(record);
-                const known = new Set([previous.messageKey, ...(previous.recentMessageKeys || [])].filter(Boolean));
-                if (keys.some(key => known.has(key))) return;
-                cursors[room.channelId] = {
-                    ...previous, baseline: true,
-                    messageKey: record.msgTime >= previous.msgTime ? getFollowedMessageKey(record) : previous.messageKey,
-                    msgTime: Math.max(Number(previous.msgTime) || 0, record.msgTime),
-                    recentMessageKeys: [...new Set([...keys, ...known])].slice(0, 300)
-                };
-                writeJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, cursors);
-                if (!isCurrentNotificationRealtime(state)) return;
-                const senderName = getFollowedMessageSenderName(record, room.memberName);
-                const text = getFollowedMessagePreview(record);
-                const body = `${senderName}：${text}`;
-                if (room.roomType === 'small') {
-                    onSmallRoomNotification?.({
-                        channelId: room.channelId, serverId: room.serverId,
-                        senderName, senderUserId: room.ownerId,
-                        msgIdClient: record.msgIdClient, msgIdServer: record.msgIdServer, msgId: record.msgId,
-                        msgTime: record.msgTime, msgType: 'TEXT', bodys: { text }
-                    });
+                const records = messages.filter(message => String(message.channelId) === room.channelId
+                    && String(message.serverId) === room.serverId)
+                    .map(message => window.YayaRendererFeatures.memberRoomRealtime?.normalize(message)?.record)
+                    .filter(record => record && String(record.senderUserId || record.senderId) !== '121569667')
+                    .filter(record => !getFollowedMessageKeys(record).some(id =>
+                        deletedPreviewIds.has(room.serverId + ':' + room.channelId + ':' + id)))
+                    .sort((a, b) => b.msgTime - a.msgTime);
+                if (!records.length) return;
+                if (room.roomType === 'small' && String(getActiveFollowedChannel?.() || '') === room.channelId) {
+                    const record = records[0];
+                    updateSmallRoomPreview?.({ channelId: room.channelId, serverId: room.serverId,
+                        ids: getFollowedMessageKeys(record), senderId: record.senderUserId, user: record.extInfo?.user, time: record.msgTime,
+                        text: record.senderName + '：' + getFollowedMessagePreview(record) });
                 }
-                await ipcRenderer.invoke('show-system-notification', {
-                    title: `${room.memberName} · ${getCachedFollowedNotificationRoomName(room)}`,
-                    body,
-                    iconUrl: getFollowedMessageSenderAvatar(record) || room.avatarUrl,
-                    memberName: room.memberName, channelId: room.channelId, mainChannelId: room.mainChannelId,
-                    serverId: room.serverId, roomType: room.roomType,
-                    theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
-                });
+                await deliverRoomNotices(state, room, records, Number(payload.since) || 0, live);
             }).catch(() => {});
         });
 
         function stopFollowedRoomNotificationPolling() {
-            followedRoomNotificationGeneration += 1;
+            followedRoomNotificationGeneration++;
             followedRoomNotificationEnabled = false;
             const realtime = notificationRealtime;
             notificationRealtime = null;
-            requestNotificationCatchup = null;
-            notificationCatchupPending = false;
-            if (realtime) void ipcRenderer.invoke('disconnect-room-notifications', { requestId: realtime.id }).catch(() => {});
-            if (followedRoomNotificationTimer) {
-                clearTimeout(followedRoomNotificationTimer);
-                followedRoomNotificationTimer = null;
+            if (realtime) {
+                for (const timer of realtime.retries) clearTimeout(timer);
+                void ipcRenderer.invoke('disconnect-room-notifications', { requestId: realtime.id }).catch(() => {});
             }
-            followedRoomNotificationRunning = false;
+            notificationFloors = new Map();
+            clearTimeout(followedRoomNotificationTimer);
+            followedRoomNotificationTimer = null;
         }
 
         function startFollowedRoomNotificationPolling(delayMs = 1000, options = {}) {
+            const retained = !options.silentInitialSync && isCurrentNotificationRealtime(notificationRealtime)
+                ? notificationFloors : new Map();
             stopFollowedRoomNotificationPolling();
             if (isWebRuntime()) return;
-
             followedRoomNotificationEnabled = true;
-            const pollingGeneration = followedRoomNotificationGeneration;
-            let silentInitialSyncPending = options?.silentInitialSync === true;
-
-            const scheduleNext = (delay) => {
-                if (!followedRoomNotificationEnabled
-                    || pollingGeneration !== followedRoomNotificationGeneration) return;
-                const normalizedDelay = Number(delay);
-                clearTimeout(followedRoomNotificationTimer);
-                followedRoomNotificationTimer = setTimeout(
-                    runPoll,
-                    Math.max(0, Number.isFinite(normalizedDelay) ? normalizedDelay : FOLLOWED_NOTIFICATION_POLL_INTERVAL)
-                );
-            };
-
-            const runPoll = () => enqueueNotificationWork(async () => {
-                followedRoomNotificationTimer = null;
-                const pollStartedAt = Date.now();
-                if (!followedRoomNotificationEnabled
-                    || pollingGeneration !== followedRoomNotificationGeneration) return;
-                if (followedRoomNotificationRunning) {
-                    scheduleNext(FOLLOWED_NOTIFICATION_POLL_INTERVAL);
-                    return;
-                }
-
-                const token = String(getAppToken() || '').trim();
-                const account = getFollowedNotificationAccountSuffix();
-                const isCurrentPoll = () => followedRoomNotificationEnabled
-                    && pollingGeneration === followedRoomNotificationGeneration
-                    && token === String(getAppToken() || '').trim()
-                    && account === getFollowedNotificationAccountSuffix();
-                const savedConfigs = readJsonSetting(FOLLOWED_NOTIFICATION_ROOMS_KEY, []);
-                if (!token || !Array.isArray(savedConfigs) || savedConfigs.length === 0) {
-                    scheduleNext(10000);
-                    return;
-                }
-
+            notificationStartTime = Date.now();
+            notificationFloors = retained;
+            const generation = followedRoomNotificationGeneration;
+            followedRoomNotificationTimer = setTimeout(async () => {
                 if (!getMemberDataLoaded()) {
-                    try {
-                        await loadMemberData();
-                    } catch (error) { window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/followed-rooms-feature.js'); }
+                    try { await loadMemberData(); } catch (error) { window.YayaRendererUtils.reportIgnoredError(error, 'src/renderer/followed-rooms-feature.js'); }
                 }
-                const rooms = getFollowedNotificationRooms();
-                if (rooms.length === 0) {
-                    scheduleNext(10000);
-                    return;
-                }
-
-                followedRoomNotificationRunning = true;
-                notificationCatchupPending = false;
-                let pollSucceeded = false;
-                try {
-                    const pa = window.getPA ? window.getPA() : null;
-                    const serverIdList = [...new Set(rooms.map(room => room.serverId).filter(Boolean))];
-                    const latestResponse = await ipcRenderer.invoke('fetch-last-messages', {
-                        token,
-                        pa,
-                        serverIdList
-                    });
-                    if (!isCurrentPoll()) return;
-                    if (latestResponse?.success === false || !Array.isArray(latestResponse?.content?.lastMsgList)) {
-                        throw new Error('获取房间最新消息失败');
-                    }
-                    const lastMessages = latestResponse?.content?.lastMsgList || [];
-                    const lastMessagesByChannel = new Map(lastMessages.map(message => [
-                        String(message.channelId || ''),
-                        message
-                    ]));
-                    const cursors = readJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, {});
-                    const pendingNotificationsByMember = new Map();
-                    const detailFetchesByChannel = new Map();
-                    let cursorChanged = false;
-
-                    const roomsNeedingDetails = rooms.filter(room => {
-                        const lastMessage = lastMessagesByChannel.get(room.channelId);
-                        if (!lastMessage) return false;
-                        const previous = cursors[room.channelId];
-                        const hasPreviousMessageCursor = !!previous && (previous.baseline === true
-                            || (Array.isArray(previous.recentMessageKeys) && previous.recentMessageKeys.length > 0));
-                        if (silentInitialSyncPending || !hasPreviousMessageCursor) return true;
-                        const previousPreviewKey = String(previous.previewKey || previous.key || '');
-                        return getFollowedMessageKey(lastMessage) !== previousPreviewKey;
-                    });
-
-                    const roomsByServer = [...new Map(roomsNeedingDetails.map(room => [room.serverId, room])).values()];
-                    await Promise.all([
-                        runFollowedNotificationTasks(roomsNeedingDetails, 8, async room => {
-                            try {
-                                const messages = await fetchFollowedRoomNotificationMessages(room, token, pa);
-                                detailFetchesByChannel.set(room.channelId, { messages });
-                            } catch (error) {
-                                detailFetchesByChannel.set(room.channelId, { error });
-                            }
-                        }),
-                        runFollowedNotificationTasks(roomsByServer, 8, async room => {
-                            try {
-                                await getFollowedNotificationRoomName(room, token, pa);
-                            } catch (error) {
-                                console.warn(`[口袋通知] 获取 ${room.memberName} 的房间名失败:`, error);
-                            }
-                        })
-                    ]);
-                    if (!isCurrentPoll()) return;
-
-                    for (const room of rooms) {
-                        const lastMessage = lastMessagesByChannel.get(room.channelId);
-                        if (!lastMessage) {
-                            if (silentInitialSyncPending || !cursors[room.channelId]) {
-                                cursors[room.channelId] = { baseline: true, msgTime: pollStartedAt, recentMessageKeys: [] };
-                                cursorChanged = true;
-                            }
-                            continue;
-                        }
-
-                        const nextTime = getFollowedMessageTime(lastMessage);
-                        const nextKey = getFollowedMessageKey(lastMessage);
-                        const previous = cursors[room.channelId];
-
-                        const hasPreviousMessageCursor = !!previous && (previous.baseline === true
-                            || (Array.isArray(previous.recentMessageKeys) && previous.recentMessageKeys.length > 0));
-                        if (silentInitialSyncPending || !hasPreviousMessageCursor) {
-                            try {
-                                const detailFetch = detailFetchesByChannel.get(room.channelId);
-                                if (detailFetch?.error) throw detailFetch.error;
-                                const initialMessages = detailFetch?.messages || [];
-                                const newest = [...initialMessages].sort((left, right) => (
-                                    getFollowedMessageTime(right) - getFollowedMessageTime(left)
-                                ))[0] || lastMessage;
-                                const initialMessageKeys = [...new Set(initialMessages
-                                    .flatMap(message => getFollowedMessageKeys(message))
-                                    .filter(Boolean))].slice(0, 100);
-                                const initialLatestTime = Math.max(
-                                    nextTime,
-                                    ...initialMessages.map(message => getFollowedMessageTime(message))
-                                );
-                                cursors[room.channelId] = {
-                                    baseline: true,
-                                    previewKey: nextKey,
-                                    messageKey: getFollowedMessageKey(newest),
-                                    msgTime: initialLatestTime,
-                                    recentMessageKeys: initialMessageKeys
-                                };
-                            } catch (error) {
-                                cursors[room.channelId] = {
-                                    previewKey: nextKey,
-                                    messageKey: '',
-                                    msgTime: nextTime
-                                };
-                            }
-                            cursorChanged = true;
-                            continue;
-                        }
-
-                        const previousTime = Number(previous.msgTime) || 0;
-                        const previousPreviewKey = String(previous.previewKey || previous.key || '');
-                        if (nextKey === previousPreviewKey) continue;
-
-                        let detailMessages;
-                        try {
-                            const detailFetch = detailFetchesByChannel.get(room.channelId);
-                            if (detailFetch?.error) throw detailFetch.error;
-                            detailMessages = detailFetch?.messages || [];
-                        } catch (error) {
-                            console.warn(`[口袋通知] 获取 ${room.memberName} 的新增消息失败:`, error);
-                            continue;
-                        }
-
-                        const previousMessageKey = String(previous.messageKey || '');
-                        const knownMessageKeys = new Set([
-                            previousMessageKey,
-                            ...(Array.isArray(previous.recentMessageKeys) ? previous.recentMessageKeys : [])
-                        ].filter(Boolean));
-                        const previousIndex = previousMessageKey
-                            ? detailMessages.findIndex(message => getFollowedMessageKey(message) === previousMessageKey)
-                            : -1;
-                        const messagesBeforePrevious = new Set((previousIndex >= 0
-                            ? detailMessages.slice(0, previousIndex)
-                            : []).map(message => getFollowedMessageKey(message)));
-                        const freshMessages = detailMessages
-                            .filter(message => {
-                                const senderId = String(getFollowedMessageExtUser(message)?.userId
-                                    || message.senderUserId || message.senderId || message.uid || '');
-                                if (senderId === '121569667') return false;
-                                const messageKey = getFollowedMessageKey(message);
-                                if (getFollowedMessageKeys(message).some(key => knownMessageKeys.has(key))) return false;
-                                const messageTime = getFollowedMessageTime(message);
-                                if (messageTime > previousTime) return true;
-                                if (messageTime === previousTime && messageTime > 0) return true;
-                                return messageTime === 0 && messagesBeforePrevious.has(messageKey);
-                            })
-                            .sort((left, right) => getFollowedMessageTime(left) - getFollowedMessageTime(right));
-
-                        const detailMessageKeys = [...new Set(detailMessages
-                            .flatMap(message => getFollowedMessageKeys(message))
-                            .filter(Boolean))];
-                        const recentMessageKeys = [...new Set([
-                            ...detailMessageKeys,
-                            ...knownMessageKeys
-                        ])].slice(0, 300);
-                        const newestDetailMessage = [...detailMessages].sort((left, right) => (
-                            getFollowedMessageTime(right) - getFollowedMessageTime(left)
-                        ))[0] || lastMessage;
-                        const latestDetailTime = Math.max(
-                            previousTime,
-                            nextTime,
-                            ...detailMessages.map(message => getFollowedMessageTime(message))
-                        );
-
-                        cursors[room.channelId] = {
-                            baseline: true,
-                            previewKey: nextKey,
-                            messageKey: getFollowedMessageKey(newestDetailMessage),
-                            msgTime: latestDetailTime,
-                            recentMessageKeys
-                        };
-                        cursorChanged = true;
-
-                        if (freshMessages.length === 0) continue;
-
-                        const newestMessage = freshMessages[freshMessages.length - 1];
-                        const senderName = getFollowedMessageSenderName(newestMessage, room.memberName);
-                        const messagePreview = getFollowedMessagePreview(newestMessage);
-                        const iconUrl = getFollowedMessageSenderAvatar(newestMessage)
-                            || getFollowedNotificationAvatar(lastMessage)
-                            || room.avatarUrl;
-
-                        const memberKey = String(room.memberId || room.mainChannelId || room.memberName);
-                        const pendingNotification = {
-                            room,
-                            newestMessage,
-                            messageTime: getFollowedMessageTime(newestMessage) || nextTime,
-                            senderName,
-                            messagePreview,
-                            iconUrl
-                        };
-                        const existingNotification = pendingNotificationsByMember.get(memberKey);
-                        if (!existingNotification || pendingNotification.messageTime >= existingNotification.messageTime) {
-                            pendingNotificationsByMember.set(memberKey, pendingNotification);
-                        }
-
-                    }
-
-                    for (const pendingNotification of pendingNotificationsByMember.values()) {
-                        if (!isCurrentPoll()) return;
-                        const { room, senderName, messagePreview, iconUrl } = pendingNotification;
-                        const roomName = getCachedFollowedNotificationRoomName(room);
-                        try {
-                            const notificationResult = await ipcRenderer.invoke('show-system-notification', {
-                                title: `${room.memberName} · ${roomName}`,
-                                body: `${senderName}：${messagePreview}`,
-                                iconUrl,
-                                memberName: room.memberName,
-                                channelId: room.channelId,
-                                mainChannelId: room.mainChannelId,
-                                serverId: room.serverId,
-                                roomType: room.roomType,
-                                theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
-                            });
-                            if (notificationResult?.success === false) {
-                                showToast(notificationResult.msg || '系统通知发送失败');
-                            }
-                        } catch (error) {
-                            console.warn('[口袋通知] 系统通知发送失败:', error);
-                        }
-                    }
-
-                    if (cursorChanged) {
-                        if (!isCurrentPoll()) return;
-                        writeJsonSetting(FOLLOWED_NOTIFICATION_CURSORS_KEY, cursors);
-                    }
-                    silentInitialSyncPending = false;
-                    syncNotificationRealtime(rooms);
-                    pollSucceeded = ![...detailFetchesByChannel.values()].some(result => result.error);
-                } catch (error) {
-                    console.warn('[口袋通知] 后台检查失败:', error);
-                } finally {
-                    if (pollingGeneration !== followedRoomNotificationGeneration) return;
-                    followedRoomNotificationRunning = false;
-                    const elapsed = Date.now() - pollStartedAt;
-                    if (notificationCatchupPending) scheduleNext(0);
-                    else if (!pollSucceeded || !isCurrentNotificationRealtime(notificationRealtime) || !notificationRealtime.healthy) {
-                        scheduleNext(Math.max(100, FOLLOWED_NOTIFICATION_POLL_INTERVAL - elapsed));
-                    } else {
-                        clearTimeout(followedRoomNotificationTimer);
-                        followedRoomNotificationTimer = null;
-                    }
-                }
-            });
-
-            requestNotificationCatchup = (delay = 0) => {
-                if (!followedRoomNotificationRunning) scheduleNext(delay);
-            };
-            followedRoomNotificationTimer = setTimeout(runPoll, Math.max(0, Number(delayMs) || 0));
+                if (generation === followedRoomNotificationGeneration) syncNotificationRealtime();
+            }, delayMs);
         }
 
         function removeFollowedRoomNotification(channelId) {
@@ -1516,7 +1290,8 @@
                 });
                 if (!isCurrentRequest()) return;
 
-                const lastMsgs = msgRes.content?.lastMsgList || [];
+                if (!isWebRuntime() && !Array.isArray(msgRes?.content?.lastMsgList) && currentFollowedData.length) return;
+                const lastMsgs = msgRes?.content?.lastMsgList || [];
                 const messagesByChannel = new Map();
                 lastMsgs.forEach(message => {
                     const id = String(message.channelId);
@@ -1617,7 +1392,9 @@
             followedRoomsLoadGeneration += 1;
             stopFollowedRoomsPolling();
             stopFollowedRoomNotificationPolling();
-            followedNotificationServerDetailCache.clear();
+            notificationRoomNames = null;
+            notificationStartTime = 0;
+            deletedPreviewIds.clear();
             followedTeamDiscoveryAt = 0;
             followedTeamDiscoveryPromise = null;
             currentFollowedData = [];

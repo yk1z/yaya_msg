@@ -136,7 +136,7 @@ export function memberSortLogic(a, b) {
     return weightB - weightA;
 }
 
-export function getGroupCode(memberId, teamName, nickname) {
+export function getGroupCode(memberId, teamName, nickname, fallback = 'snh') {
     if (window.memberData && memberId) {
         const m = window.memberData.find(x => x.id == memberId || x.userId == memberId);
         if (m && m.team) {
@@ -146,12 +146,14 @@ export function getGroupCode(memberId, teamName, nickname) {
             if (t.includes('CKG')) return 'ckg';
             if (t.includes('CGT')) return 'cgt';
             if (t.includes('IDFT')) return 'idft';
-            if (t.includes('SNH')) return 'snh';
+            if (t.includes('SNH') || /^(?:TEAM\s*)?(SII|NII|HII|X|XII)$/.test(t)) return 'snh';
         }
     }
 
     if (teamName) {
         const t = teamName.toUpperCase();
+        if (t.includes('IDFT')) return 'idft';
+        if (/^(?:TEAM\s*)?(SII|NII|HII|X|XII)$/.test(t)) return 'snh';
         if (t.includes('GNZ') || t.includes('TEAM G') || t.includes('NIII') || t.includes('TEAM Z')) return 'gnz';
         if (t.includes('BEJ') || t.includes('TEAM B') || t.includes('TEAM E') || t.includes('TEAM J')) return 'bej';
         if (t.includes('CKG') || t.includes('TEAM C') || t.includes('TEAM K')) return 'ckg';
@@ -166,7 +168,9 @@ export function getGroupCode(memberId, teamName, nickname) {
         if (n.startsWith('BEJ')) return 'bej';
         if (n.startsWith('CKG')) return 'ckg';
         if (n.startsWith('CGT')) return 'cgt';
+        if (n.startsWith('IDFT')) return 'idft';
+        if (n.startsWith('SNH')) return 'snh';
     }
 
-    return 'snh';
+    return fallback;
 }

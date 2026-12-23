@@ -117,7 +117,7 @@ async function recognizeReplay(url, duration, model, signal, onProgress) {
     try {
         await callWorker(worker, { modelId: model.id, modelDir: model.directory, vadModelPath: VAD_MODEL_PATH, sampleRate: SAMPLE_RATE }, signal);
         decoder = spawn(ffmpegConfig.path, [
-            '-nostdin', '-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto',
+            '-nostdin', '-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
             '-rw_timeout', '25000000', '-threads', '1', '-i', url,
             '-map', '0:a:0', '-af', `aresample=${SAMPLE_RATE}:async=1:first_pts=0`,
             '-ac', '1', '-t', String(duration), '-f', 'f32le', 'pipe:1'

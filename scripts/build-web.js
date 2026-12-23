@@ -555,26 +555,11 @@ async function buildWebAssets() {
     indexHtml = indexHtml.replace('<link rel="stylesheet" href="./src/web/pocket-home.css',
         '<link rel="stylesheet" href="./src/web/vendor/phosphor/style.css?v=__YAYA_BUILD_VERSION__">\n    <link rel="stylesheet" href="./src/web/pocket-home.css');
     indexHtml = versionWebIndexAssets(indexHtml, buildVersion);
+    indexHtml = require('./secondary-nav.cjs')(indexHtml, projectRoot);
     fs.writeFileSync(indexPath, indexHtml, 'utf8');
     const statusPath = path.join(outputDir, 'src', 'web', 'status-page.txt');
     if (fs.existsSync(statusPath)) {
-        const { STATUS_SERVICES, STATUS_HISTORY } = await import('../workers/api-status.mjs');
-        const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
-            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        })[char]);
-        const bars = '<span class="day-bar" data-state="unknown" aria-hidden="true"></span>'
-            .repeat(STATUS_HISTORY.days * 24 / STATUS_HISTORY.intervalHours);
-        const placeholder = [...new Set(STATUS_SERVICES.map(service => service.group))].map(group =>
-            `<section class="service-group"><h3 class="group-title">${escapeHtml(group)}</h3>`
-            + STATUS_SERVICES.filter(service => service.group === group).map(service =>
-                `<article class="service"><button class="service-toggle" type="button" disabled aria-expanded="false">`
-                + `<span class="service-name"><span class="chevron">›</span><span>${escapeHtml(service.name)}</span></span>`
-                + '<span class="service-state" data-state="unknown"><span class="status-dot" data-state="unknown"></span><span>暂无请求记录</span></span></button>'
-                + `<div class="history-bars" role="group" aria-label="${escapeHtml(service.name)}最近${STATUS_HISTORY.days}天历史，每格${STATUS_HISTORY.intervalHours}小时">${bars}</div>`
-                + `<div class="history-caption"><span>${STATUS_HISTORY.days} 天前</span><span>现在</span></div></article>`
-            ).join('') + '</section>'
-        ).join('');
-        const statusHtml = fs.readFileSync(statusPath, 'utf8').replace('<!-- STATUS_SERVICE_PLACEHOLDER -->', placeholder);
+        const statusHtml = fs.readFileSync(statusPath, 'utf8');
         fs.writeFileSync(statusPath, versionWebIndexAssets(statusHtml, buildVersion), 'utf8');
     }
     const onlinePath = path.join(outputDir, 'src', 'web', 'online-page.txt');

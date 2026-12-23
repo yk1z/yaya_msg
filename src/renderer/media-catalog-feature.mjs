@@ -32,6 +32,7 @@ export function createMediaCatalogFeature({
     class VODState {
         constructor() {
             this.currentGroup = 0;
+            this.favoriteView = null;
             this.isLoading = false;
             this.list = [];
             this.searchPageToken = 0;
@@ -116,6 +117,123 @@ export function createMediaCatalogFeature({
     }
     const vodState = new VODState();
     const VOD_PAGE_BUTTON_COUNT = 5;
+    const favoriteButton = !isWebRuntime && document.createElement('button');
+    const favoriteMenu = !isWebRuntime && document.createElement('div');
+
+    function favoriteKey() {
+        return 'yaya_vod_favorites_v1_' + vodState.source;
+    }
+
+    function readFavorites() {
+        const rows = JSON.parse(localStorage.getItem(favoriteKey()) || '[]');
+        if (!Array.isArray(rows)) throw new Error('Invalid favorites');
+        return rows.filter(row => row?.liveId);
+    }
+
+    function openFavoriteMenu(event, item) {
+        event.preventDefault();
+        event.stopPropagation();
+        const liveId = String(item.liveId);
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'yaya-context-menu-item';
+        let remove;
+        try {
+            remove = readFavorites().some(row => row.liveId === liveId);
+        } catch {
+            showToast('读取收藏失败');
+            return;
+        }
+        action.textContent = remove ? '取消收藏' : '收藏';
+        action.onclick = () => {
+            favoriteMenu.hidePopover();
+            try {
+                const rows = readFavorites().filter(row => row.liveId !== liveId);
+                if (!remove) {
+                    rows.unshift({
+                        liveId, source: vodState.source, title: item.liveTitle || item.title,
+                        groupId: item.groupId || item.userInfo?.groupId || (getMemberIdFromQuery(document.getElementById('vod-member-filter').value.trim()) ? 0 : vodState.currentGroup),
+                        startTime: item.startTime || item.ctime, coverPath: item.coverPath,
+                        liveType: item.liveType, liveMode: item.liveMode,
+                        onlineNum: getVODPopularityValue(item) ?? undefined,
+                        userInfo: {
+                            nickname: item.userInfo?.nickname || item.nickname,
+                            userId: item.userInfo?.userId || item.userId, teamName: item.userInfo?.teamName
+                        }
+                    });
+                }
+                localStorage.setItem(favoriteKey(), JSON.stringify(rows));
+                if (vodState.favoriteView) vodState.favoriteView.rows = rows;
+            } catch {
+                showToast('保存收藏失败，请检查本地存储空间');
+                return;
+            }
+            if (vodState.favoriteView) renderVODListUI();
+            showToast(remove ? '已取消收藏' : '已收藏');
+        };
+        favoriteMenu.replaceChildren(action);
+        favoriteMenu.showPopover();
+        favoriteMenu.style.left = Math.max(0, Math.min(event.clientX, innerWidth - favoriteMenu.offsetWidth - 4)) + 'px';
+        favoriteMenu.style.top = Math.max(0, Math.min(event.clientY, innerHeight - favoriteMenu.offsetHeight - 4)) + 'px';
+        action.focus({ preventScroll: true });
+    }
+
+    function toggleFavorites(render = true) {
+        const field = id => document.getElementById(id);
+        const search = field('vod-member-filter');
+        const type = field('vod-type-filter');
+        const label = field('vod-type-display');
+        const previous = vodState.favoriteView;
+        if (!previous) {
+            try {
+                vodState.favoriteView = {
+                    rows: readFavorites(), groupId: 0, groupLabel: field('vod-group-display').value,
+                    firstIndex: (vodState.currentPage - 1) * vodState.pageSize,
+                    search: search.value, type: type.value, label: label.value
+                };
+            } catch {
+                showToast('读取收藏失败');
+                return;
+            }
+        } else vodState.favoriteView = null;
+        clearTimeout(filterTimeout);
+        resetLoadAllButton();
+        vodState.isSearchActive = false;
+        field('vod-loading').style.display = 'none';
+        vodState.requestVersion++;
+        vodState.isLoading = false;
+        togglePagination(true);
+        vodState.currentPage = previous ? Math.floor(previous.firstIndex / vodState.pageSize) + 1 : 1;
+        search.value = previous?.search || '';
+        type.value = previous?.type || '0';
+        label.value = previous?.label || '全部';
+        for (const id of ['member-suggestions', 'vod-group-dropdown', 'vod-type-dropdown']) field(id).style.display = 'none';
+        for (const id of ['load-all-btn', 'refresh-btn']) field(id).style.display = vodState.favoriteView ? 'none' : '';
+        field('vod-group-display').value = previous?.groupLabel || '全部团体';
+        favoriteButton.textContent = vodState.favoriteView ? '返回' : '收藏';
+        favoriteButton.setAttribute('aria-pressed', String(Boolean(vodState.favoriteView)));
+        if (!render) return;
+        if (!vodState.favoriteView && (getVodFilterSignature() !== vodState.filterSignature || (!vodState.list.length && vodState.hasMore))) {
+            void reloadVodListForCurrentFilter();
+        } else renderVODListUI();
+    }
+
+    if (favoriteButton) {
+        favoriteButton.id = 'vod-favorites';
+        favoriteButton.type = 'button';
+        favoriteButton.className = 'btn btn-secondary';
+        favoriteButton.textContent = '收藏';
+        favoriteButton.style.cssText = 'white-space:nowrap;width:88px;height:38px;padding:0 12px;font-size:14px';
+        favoriteButton.onclick = () => toggleFavorites();
+        document.getElementById('vod-type-wrapper')?.parentElement?.after(favoriteButton);
+        favoriteMenu.id = 'vod-favorite-menu';
+        favoriteMenu.className = 'yaya-context-menu';
+        favoriteMenu.popover = 'auto';
+        favoriteMenu.style.cssText = 'position:fixed;inset:auto;margin:0;min-width:120px';
+        document.body.appendChild(favoriteMenu);
+        window.addEventListener('blur', () => favoriteMenu.hidePopover());
+    }
+
 
     function isMeet48Mode(mode = getMode()) {
         return mode === 'meet-live' || mode === 'meet-vod';
@@ -235,7 +353,7 @@ export function createMediaCatalogFeature({
             vodState.pageSize = calculatedSize;
             vodState.currentPage = Math.floor(firstItemIndex / calculatedSize) + 1;
             if (mediaView && mediaView.style.display !== 'none' && isVodMediaMode(getMode())) {
-                if (vodState.list.length > 0) {
+                if (vodState.favoriteView?.rows.length || vodState.list.length > 0) {
                     renderVODListUI();
                 }
             }
@@ -336,12 +454,17 @@ export function createMediaCatalogFeature({
     }
 
     async function reloadVodListForCurrentFilter() {
+        if (vodState.favoriteView) {
+            vodState.currentPage = 1;
+            renderVODListUI();
+            return;
+        }
         const requestSignature = getVodFilterSignature();
         const memberFilterInput = document.getElementById('vod-member-filter');
         const filterText = memberFilterInput ? memberFilterInput.value.trim() : '';
 
         await ensureVodMemberLookupReady(filterText);
-        if (getVodFilterSignature() !== requestSignature) return;
+        if (vodState.favoriteView || getVodFilterSignature() !== requestSignature) return;
 
         resetVodDataForFilterChange();
         vodState.currentPage = 1;
@@ -428,6 +551,12 @@ export function createMediaCatalogFeature({
         resetLoadAllButton();
         document.getElementById('vod-group-display').value = name;
         document.getElementById('vod-group-dropdown').style.display = 'none';
+        if (vodState.favoriteView) {
+            vodState.favoriteView.groupId = Number(apiId);
+            vodState.currentPage = 1;
+            renderVODListUI();
+            return;
+        }
         handleGroupChange(apiId);
     }
 
@@ -559,7 +688,7 @@ export function createMediaCatalogFeature({
 
     async function goToPage(page) {
         const requestVersion = vodState.requestVersion;
-        await ensurePageData(page);
+        if (!vodState.favoriteView) await ensurePageData(page);
         if (requestVersion !== vodState.requestVersion || getViewName() !== 'media' || !isVodMediaMode()) return;
         const maxPage = Math.ceil(getFilteredVODList().length / vodState.pageSize);
         vodState.currentPage = maxPage > 0 ? Math.min(page, maxPage) : page;
@@ -613,15 +742,25 @@ export function createMediaCatalogFeature({
     }
 
     function getFilteredVODList() {
-        const list = vodState.list;
+        const list = vodState.favoriteView?.rows ?? vodState.list;
         const memberFilterInput = document.getElementById('vod-member-filter');
         const typeFilterSelect = document.getElementById('vod-type-filter');
         const filterRaw = memberFilterInput ? memberFilterInput.value.trim().toLowerCase() : '';
         const typeFilter = typeFilterSelect ? typeFilterSelect.value : "0";
-        if (!filterRaw && typeFilter === "0") return list;
+        const group = vodState.favoriteView?.groupId && vodState.groups.find(g => g.apiId === vodState.favoriteView.groupId);
+        if (!group && !filterRaw && typeFilter === "0") return list;
         const keywords = filterRaw ? filterRaw.split(/\s+/) : [];
         const memberSearchNames = new Map();
         return list.filter(item => {
+            if (group) {
+                const user = item.userInfo || {};
+                if (Number(item.groupId)) {
+                    if (Number(item.groupId) !== group.apiId) return false;
+                } else {
+                    const code = getGroupCode(user.userId, user.teamName, user.nickname, '');
+                    if (code !== group.name.toLowerCase().replace(/48$/, '')) return false;
+                }
+            }
             if (typeFilter !== "0") {
                 const isRadio = (item.liveType === 2);
                 const isRecord = (item.liveMode === 1);
@@ -902,7 +1041,12 @@ export function createMediaCatalogFeature({
         container.className = 'vod-list-mode';
         container.replaceChildren();
         if (filteredList.length === 0) {
-            if (vodState.hasMore) {
+            if (vodState.favoriteView) {
+                const empty = document.createElement('div');
+                empty.className = 'empty-state';
+                empty.textContent = vodState.favoriteView.rows.length ? '没有匹配的收藏' : '暂无收藏';
+                container.appendChild(empty);
+            } else if (vodState.hasMore) {
                 if (!vodState.isLoading) container.innerHTML = '<div style="width:100%; grid-column:1 / -1; text-align:center; padding:20px; color:var(--text-sub);"><div>暂无匹配数据</div></div>';
             } else container.innerHTML = '<div style="width:100%; grid-column:1 / -1; text-align:center; padding:20px; color:var(--text-sub);">暂无录播数据</div>';
             updatePaginationControls(0);
@@ -918,6 +1062,7 @@ export function createMediaCatalogFeature({
         pageItems.forEach(item => {
             const card = document.createElement('div');
             card.className = 'vod-card-row';
+            if (favoriteMenu && item.liveId) card.addEventListener('contextmenu', event => openFavoriteMenu(event, item));
             const status = getDownloadStatus(item.liveId);
             let btnText = "视频下载",
                 btnStyleClass = "btn-secondary",
@@ -1029,7 +1174,7 @@ export function createMediaCatalogFeature({
         visiblePages.forEach(pageNum => {
             html += pageNum === null ? generatePagePlaceholderBtn() : generatePageBtn(pageNum, current);
         });
-        const canNext = current < totalPagesLocal || vodState.hasMore;
+        const canNext = current < totalPagesLocal || (!vodState.favoriteView && vodState.hasMore);
         html += `<button class="pagination-btn" data-vod-page="next" ${!canNext ? 'disabled' : ''}>下一页</button>`;
         html += `<button class="pagination-btn" data-vod-page="${totalPagesLocal}" ${totalPagesLocal <= 1 ? 'disabled' : ''}>尾页</button>`;
         if (html === lastVodPaginationMarkup) return;
@@ -1344,8 +1489,27 @@ export function createMediaCatalogFeature({
         });
     }
 
+    function beginReplaySearch(memberName) {
+        if (getViewName() !== 'media' || getMode() !== 'vod') return null;
+        if (vodState.favoriteView) toggleFavorites(false);
+        clearTimeout(filterTimeout);
+        resetLoadAllButton();
+        togglePagination(true);
+        vodState.currentGroup = 0;
+        document.getElementById('vod-group-display').value = '全部团体';
+        document.getElementById('vod-type-filter').value = '0';
+        document.getElementById('vod-type-display').value = '全部';
+        document.getElementById('vod-member-filter').value = getMemberIdFromQuery(memberName) || memberName;
+        vodState.resetPagination(0);
+        vodState.filterSignature = getVodFilterSignature();
+        vodState.isSearchActive = true;
+        renderVODListUI();
+        return vodState;
+    }
+
     function leaveView(previous, next, mode) {
         if (previous === 'media' && isVodMediaMode() && (next !== 'media' || mode !== getMode())) {
+            if (vodState.favoriteView) toggleFavorites(false);
             vodState.requestVersion += 1;
             vodState.isLoading = false;
             clearTimeout(filterTimeout);
@@ -1353,6 +1517,7 @@ export function createMediaCatalogFeature({
             vodPopularityObserver?.disconnect();
             vodPopularityObserver = null;
         }
+        document.getElementById('vod-favorite-menu')?.hidePopover?.();
         vodState.isSearchActive = false;
     }
 
@@ -1365,6 +1530,7 @@ export function createMediaCatalogFeature({
         const liveList = document.getElementById('live-list-container');
         const vodList = document.getElementById('vod-list-container');
 
+        if (vodState.favoriteView && (!isVodMediaMode(mode) || vodState.source !== getMediaSourceForMode(mode))) toggleFavorites(false);
         configureMeet48ListControls();
 
         if (isLiveMediaMode(mode)) {
@@ -1391,7 +1557,7 @@ export function createMediaCatalogFeature({
                 vodState.filterSignature = getVodFilterSignature();
             }
             const hasMemberFilter = Boolean(document.getElementById('vod-member-filter')?.value.trim());
-            if (!returningFromPlayer && (sourceChanged || !hasMemberFilter)) {
+            if (!vodState.favoriteView && !returningFromPlayer && (sourceChanged || !hasMemberFilter)) {
                 void handleRefreshList();
             } else {
                 renderVODListUI();
@@ -1436,5 +1602,5 @@ export function createMediaCatalogFeature({
         else void goToPage(Number(page));
     });
 
-    return { leaveView, showList, renderVodGroupOptions, getFilteredVODList, renderVODListUI, fetchVODPageInternal, vodState };
+    return { leaveView, showList, beginReplaySearch, renderVodGroupOptions, getFilteredVODList, renderVODListUI, fetchVODPageInternal, vodState };
 }

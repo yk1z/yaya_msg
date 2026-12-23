@@ -18,6 +18,8 @@ const invokeChannels = new Set([
     'connect-account-im',
     'connect-live-danmaku',
     'connect-member-room',
+    'read-member-room-history',
+    'fetch-room-history-fallback',
     'connect-netface-signals',
     'delete-member-room-message',
     'delete-room-voice-model',
